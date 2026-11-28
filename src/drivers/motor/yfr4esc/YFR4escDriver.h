@@ -65,7 +65,7 @@ class YFR4escDriver : public DebuggableDriver, public MotorDriver {
   size_t cobs_rx_len_ = 0;
   size_t rx_seen_len_ = 0;  // Track how many bytes we already processed in the receiving DMA buffer
 
-  THD_WORKING_AREA(thd_wa_, 512){};  // AH20250922: Measured stack usage of 208 bytes (without ULOG errors)
+  THD_WORKING_AREA(thd_wa_, 768){};
   thread_t* processing_thread_ = nullptr;
 
   UARTDriver* uart_{};
