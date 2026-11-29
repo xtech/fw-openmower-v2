@@ -10,6 +10,13 @@
 
 #include "../include/mower_esc_probe.hpp"
 
+using namespace xbot::driver::yardforce;
+
+template <typename MowerDriverT>
+YardForceRobotT<MowerDriverT>::YardForceRobotT()
+    : hardware_config(GetHardwareConfig(GetHardwareVersion(carrier_board_info))) {
+}
+
 template <typename MowerDriverT>
 void YardForceRobotT<MowerDriverT>::InitPlatform() {
   this->InitMotors();
@@ -55,9 +62,9 @@ template <typename MowerDriverT>
 void YardForceRobotT<MowerDriverT>::RegisterAdcSensors() {
   using namespace xbot::driver::adc1;
 
-  // ADC is only useable on carrier board v1.2.0 and later
-  if (carrier_board_info.version_major < 1 ||
-      (carrier_board_info.version_major == 1 && carrier_board_info.version_minor < 2)) {
+  // ADC is only available on carrier board v1.2.0 and later (see hardware config)
+  const config::Adc* adc_scales = hardware_config.adc;
+  if (adc_scales == nullptr) {
     return;
   }
 
@@ -79,7 +86,7 @@ void YardForceRobotT<MowerDriverT>::RegisterAdcSensors() {
         float voltage = info.RawToVoltage(self->sample_buffer[0], vref_voltage);
         return voltage * scale_factor;
       },
-      const_cast<float*>(&ADC_CHARGER_VOLTAGE_SCALE), EmaFilterConfig{0.2f, 0.5f, 0.1f, true});
+      &adc_scales->charger_voltage_scale_factor, adc_scales->charger_ema);
   RegisterConversionGroup(v_charge_cg);
 
   // V-Battery sensor (ADC_CHANNEL_IN16)
@@ -97,7 +104,7 @@ void YardForceRobotT<MowerDriverT>::RegisterAdcSensors() {
         float voltage = info.RawToVoltage(self->sample_buffer[0], vref_voltage);
         return voltage * scale_factor;
       },
-      const_cast<float*>(&ADC_BATTERY_VOLTAGE_SCALE), EmaFilterConfig{0.3f, 0.7f, 0.5f, true});
+      &adc_scales->battery_voltage_scale_factor, adc_scales->battery_ema);
   RegisterConversionGroup(v_battery_cg);
 }
 

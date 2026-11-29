@@ -12,6 +12,7 @@
 
 #include "board.h"
 #include "drivers/adc/adc1.hpp"
+#include "drivers/adc/adc3.hpp"
 #include "i2c_utils.hpp"
 
 using namespace xbot::driver;
