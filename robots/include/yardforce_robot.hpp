@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "robot.hpp"
+#include "yardforce_common.hpp"
 
 /**
  * YardForce platform.
@@ -23,6 +24,11 @@
 template <typename MowerDriverT>
 class YardForceRobotT : public VariantNamed<YardForceRobotT<MowerDriverT>, MowerRobotBase<MowerDriverT>> {
  public:
+  // Hardware configuration, detected and initialized in constructor initializer list
+  const xbot::driver::yardforce::config::HardwareConfig hardware_config;
+
+  YardForceRobotT();
+
   static bool BoardIsCompatible();
   /**
    * Stage 1 detection for the YardForce family: the carrier board is shared, the protocol of
@@ -78,11 +84,6 @@ class YardForceRobotT : public VariantNamed<YardForceRobotT<MowerDriverT>, Mower
 
   BQ2576 charger_{249000, 14040};
   xbot::driver::ui::YFCoverUI yf_cover_ui_{};
-
-  // V_CHARGER: Rtop=33k, Rbot=2k7 → scale = (33000+2700)/2700 = 13.2222
-  static constexpr float ADC_CHARGER_VOLTAGE_SCALE = 13.2222f;
-  // V_BATTERY: Rtop=32k4, Rbot=3k24 → scale = (32400+3240)/3240 = 11.0
-  static constexpr float ADC_BATTERY_VOLTAGE_SCALE = 11.0f;
 };
 
 // YardForce Std. with a VESC mower ESC
