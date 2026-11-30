@@ -26,6 +26,24 @@ static constexpr uint32_t kStateMachineTickMs = 100U;
 static constexpr uint32_t kStateMachineTickUs = kStateMachineTickMs * 1'000U;
 
 /**
+ * @brief How long a new volume has to be stable before it is written to flash.
+ *
+ * The volume keys send one step per press (and repeat while held), so writing on every
+ * step would wear the flash and slow the service thread down. A single write 10 s after
+ * the last step stores the level the user settled on.
+ */
+static constexpr uint32_t kVolumeSaveDelayMs = 5'000U;
+
+/**
+ * @brief One reusable File for the volume settings (~330 bytes, 256 of them cache).
+ *
+ * Only the service thread touches the handle (OnCreate and OnLoop), so a single static
+ * instance is safe - and it keeps the buffer off the small service stack (see the same
+ * reasoning in drivers/sound/sound_storage.cpp).
+ */
+static File s_settings_file;
+
+/**
  * @brief Which emergency reasons are announced with a sound.
  *
  * The real dangers: the physical conditions from the input service (their configured
@@ -50,6 +68,61 @@ bool SoundService::OnRegisterSoundDefinitionsChanged(const void* data, size_t le
   return accepted;
 }
 
+void SoundService::OnCreate() {
+  /* The service thread owns the settings file: it runs after LittleFS is mounted and before
+     the first OnLoop(), so the player never starts at its own default while the Volume
+     output reports something else. Works without a high level - that is the point of the
+     low level owning the volume. */
+  SoundSettings settings;
+  if (!SoundSettings::Load(s_settings_file, settings)) {
+    ULOG_INFO("Sound: no stored settings, using volume %hhu%%", settings.volume);
+  }
+  const uint8_t stored = (settings.volume > 100U) ? 100U : settings.volume;
+  volume_.store(stored);
+  requested_volume_.store(stored);
+  set_volume(stored);
+  ULOG_INFO("Sound: master volume %hhu%%", stored);
+}
+
+void SoundService::SetVolume(const uint8_t volume) {
+  const uint8_t clamped = (volume > 100U) ? 100U : volume;
+  if (clamped == volume_.load()) {
+    return;  // Nothing changed: no log, no output, no flash write
+  }
+  volume_.store(clamped);
+  set_volume(clamped);
+  /* Report the new value to the high level (the Volume output). Without an owner this logs
+     at debug level and drops the packet, so it is safe before the high level is there. */
+  SendVolume(clamped);
+  volume_change_ms_ = now_ms_;
+  volume_save_pending_ = true;
+  ULOG_INFO("Sound: master volume %hhu%%", clamped);
+}
+
+void SoundService::ApplyVolumeRequest() {
+  /* exchange() first: a request that arrives while this one is being applied sets the flag
+     again (and its value is then applied by the next loop). */
+  if (!volume_request_pending_.exchange(false)) {
+    return;
+  }
+  SetVolume(requested_volume_.load());
+}
+
+void SoundService::SaveVolumeWhenSettled() {
+  if (!volume_save_pending_ || (now_ms_ - volume_change_ms_) < kVolumeSaveDelayMs) {
+    return;
+  }
+  SoundSettings settings;
+  settings.volume = volume_.load();
+  if (SoundSettings::Save(s_settings_file, settings)) {
+    ULOG_INFO("Sound: stored volume %hhu%%", settings.volume);
+  } else {
+    // Do not retry forever: a broken filesystem would log on every tick. The next change tries again.
+    ULOG_WARNING("Sound: could not store volume %hhu%%", settings.volume);
+  }
+  volume_save_pending_ = false;
+}
+
 void SoundService::OnVolumeChanged(const int8_t& new_value) {
   /* A negative value means "keep what the firmware has stored" (the high level sends -1
      by default), so only an explicit 0..100 touches the player. The value is clamped here,
@@ -58,10 +131,12 @@ void SoundService::OnVolumeChanged(const int8_t& new_value) {
   if (new_value < 0) {
     return;
   }
-  const uint8_t volume = (new_value > 100) ? 100U : static_cast<uint8_t>(new_value);
-  volume_ = volume;
-  set_volume(volume);
-  SendVolume(volume);
+  SetVolume(static_cast<uint8_t>(new_value));
+}
+
+void SoundService::PlayUiSound(const SoundId id) {
+  const PlayResult res = play_sound_id(id);
+  ULOG_DEBUG("Sound: UI '%s' (%s)", SoundId_to_string(id), play_result_text(res));
 }
 
 /*---------------------------------------------------------------------------
@@ -325,6 +400,12 @@ uint32_t SoundService::OnLoop(uint32_t now_micros, uint32_t /*last_tick_micros*/
   const uint32_t elapsed_ms = elapsed_us / 1000U;
   now_ms_ += elapsed_ms;
   last_loop_micros_ = now_micros - (elapsed_us % 1000U);
+
+  /* Volume first: the volume keys of the cover UI only record a wish (RequestVolume), so
+     this is where the player, the Volume output and the delayed flash write happen - on the
+     service thread, independent of whether a high level has claimed the service. */
+  ApplyVolumeRequest();
+  SaveVolumeWhenSettled();
 
   /* Nothing here needs the packet queue: the machine is the only periodic work, so the
      loop simply wakes up for it. Update() performs its stop/play calls through the

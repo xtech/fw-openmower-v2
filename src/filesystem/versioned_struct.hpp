@@ -26,6 +26,14 @@
 
 namespace xbot::driver::filesystem {
 
+/** @brief Closes a caller-provided File on scope exit, so it can be reused (see Load/Save). */
+struct ScopedFileClose {
+  File& file;
+  ~ScopedFileClose() {
+    file.close();
+  }
+};
+
 /**
  * @brief Helper macro to define version field at the start of a versioned struct
  *
@@ -67,6 +75,16 @@ struct VersionedStruct {
    * @return true on success, false if file doesn't exist or version incompatible
    */
   static bool Load(T& dest) {
+    File file;
+    return Load(file, dest);
+  }
+
+  /**
+   * @brief Load into a caller-provided File (a File is ~330 bytes, which a thread with a
+   *        small working area may not want on its stack).
+   * @param file Reusable file handle; it is closed again before returning.
+   */
+  static bool Load(File& file, T& dest) {
     static_assert(std::is_trivially_copyable_v<T>,
                   "VersionedStruct must be trivially copyable for binary serialization");
 
@@ -76,7 +94,8 @@ struct VersionedStruct {
     static_assert(sizeof(dest.version) == sizeof(uint16_t),
                   "Version field must be uint16_t - use VERSIONED_STRUCT_FIELDS(n) macro");
 
-    File file;
+    ScopedFileClose close_guard{file};
+    file.close();  // no-op unless an earlier attempt left it open
 
     int open_result = file.open(T::PATH, LFS_O_RDONLY);
     if (open_result != LFS_ERR_OK) {
@@ -125,10 +144,20 @@ struct VersionedStruct {
    * @return true on success, false on write error
    */
   static bool Save(T& src) {
+    File file;
+    return Save(file, src);
+  }
+
+  /**
+   * @brief Save through a caller-provided File (see Load(File&, T&) for the reason).
+   * @param file Reusable file handle; it is closed again before returning.
+   */
+  static bool Save(File& file, T& src) {
     static_assert(std::is_trivially_copyable_v<T>,
                   "VersionedStruct must be trivially copyable for binary serialization");
 
-    File file;
+    ScopedFileClose close_guard{file};
+    file.close();  // no-op unless an earlier attempt left it open
 
     // Create parent directories if needed (mkdirp handles file paths)
     int mkdirp_result = file.mkdirp(T::PATH);

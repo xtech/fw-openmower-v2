@@ -6,6 +6,8 @@
 #include <SoundServiceBase.hpp>
 #include <drivers/sound/sound_state_machine.hpp>
 
+#include "sound_settings.hpp"
+
 using namespace xbot::service;
 /** @brief The sound driver (StateMachine, Signals, …) — spelled `sound::` below. */
 namespace sound = xbot::driver::sound;
@@ -19,6 +21,27 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
   bool IsHealthy() override {
     return IsRunning() && definitions_configured_;
   }
+
+  /** @brief Master volume the player currently uses (0..100). */
+  uint8_t GetVolume() const {
+    return volume_.load();
+  }
+
+  /**
+   * @brief Request a new master volume (0..100) from the UI thread.
+   *
+   * Only records the wish (atomics); the service thread applies it in OnLoop(): clamp,
+   * player, Volume output and the delayed flash write all stay on one thread, so the
+   * caller never touches the player or the packet layer. The request also works while
+   * the service is not claimed, i.e. without any high level.
+   */
+  void RequestVolume(uint8_t volume) {
+    requested_volume_.store(volume);
+    volume_request_pending_.store(true);
+  }
+
+  /** @brief Play one catalogued sound as UI feedback (the volume keys). */
+  void PlayUiSound(SoundId id);
 
  private:
   etl::atomic<bool> definitions_configured_{false};
@@ -63,6 +86,9 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
   /** @brief Advance the sound tick and run one machine update. */
   uint32_t OnLoop(uint32_t now_micros, uint32_t last_tick_micros) override;
 
+  /** @brief Load the stored master volume and apply it to the player (before any sound). */
+  void OnCreate() override;
+
   /** @brief Apply a new high-level definitions blob. */
   bool OnRegisterSoundDefinitionsChanged(const void* data, size_t length) override;
   /**
@@ -73,8 +99,21 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
    */
   void OnVolumeChanged(const int8_t& new_value) override;
 
-  /** @brief Master volume the Volume output reports (0..100). */
-  uint8_t volume_ = 80U;
+  /** @brief Apply a volume on the service thread: clamp, player, Volume output, save timer. */
+  void SetVolume(uint8_t volume);
+  /** @brief Pick up a volume the UI requested through RequestVolume(). */
+  void ApplyVolumeRequest();
+  /** @brief Write the volume to flash once it has been stable for kVolumeSaveDelayMs. */
+  void SaveVolumeWhenSettled();
+
+  /** @brief Master volume the player uses and the Volume output reports (0..100). */
+  etl::atomic<uint8_t> volume_{sound::kDefaultMasterVolume};
+  /** @brief Volume the UI asked for; applied by the next OnLoop() (see RequestVolume). */
+  etl::atomic<uint8_t> requested_volume_{sound::kDefaultMasterVolume};
+  etl::atomic<bool> volume_request_pending_{false};
+  /** @brief When volume_ last changed, for the delayed flash write (service thread only). */
+  uint32_t volume_change_ms_ = 0;
+  bool volume_save_pending_ = false;
 
   /* RPCs (services/sound_service.json): let a host audition sounds at runtime.
      Return 1 = accepted, 0 = rejected */
