@@ -86,6 +86,9 @@ void SoundService::OnCreate() {
 
 void SoundService::SetVolume(const uint8_t volume) {
   const uint8_t clamped = (volume > 100U) ? 100U : volume;
+  /* The request is the base the volume keys continue from, so it is kept in sync here as
+     well - a high level override must not leave a stale value behind. */
+  requested_volume_.store(clamped);
   if (clamped == volume_.load()) {
     return;  // Nothing changed: no log, no output, no flash write
   }

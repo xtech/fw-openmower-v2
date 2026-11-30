@@ -94,11 +94,6 @@ class SaboToastVolume {
     if (bar_) bar_->SetValuesOnBarChange(volume);
   }
 
-  /** @brief Volume currently drawn (0..100) - the base for the next key step. */
-  uint8_t GetVolume() const {
-    return bar_ ? static_cast<uint8_t>(bar_->GetValue()) : 0U;
-  }
-
  private:
   /** Window frame incl. its border - the size the inner layout was tuned for. */
   static constexpr lv_coord_t FRAME_WIDTH = 190;

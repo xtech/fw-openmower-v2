@@ -324,9 +324,10 @@ bool SaboCoverUIDisplay::HandleVolumeKey(const ButtonId button_id) {
 }
 
 void SaboCoverUIDisplay::AdjustVolume(const int8_t direction, const bool announce) {
-  /* The toast is the base while it is visible: the service applies a request in its next
-     100 ms tick, so two quick presses would otherwise both start from the same value. */
-  const uint8_t current = volume_toast_ ? volume_toast_->GetVolume() : sound_service.GetVolume();
+  /* The service owns the value: GetVolume() is the last request, so a request that is not
+     applied yet (the service runs on its own 100 ms tick) still accumulates - and a high
+     level override is picked up instead of continuing from a stale toast value. */
+  const uint8_t current = sound_service.GetVolume();
   const int16_t target = static_cast<int16_t>(current) + static_cast<int16_t>(direction * kVolumeStep);
   const uint8_t volume = (target < 0) ? 0U : ((target > 100) ? 100U : static_cast<uint8_t>(target));
 
@@ -368,17 +369,29 @@ void SaboCoverUIDisplay::TickVolumeKeys() {
     return;
   }
 
+  const systime_t now = chVTGetSystemTimeX();
+
   if (!volume_key_held_) {
     /* The controller's 100 ms edge detection has not necessarily called OnButtonPress yet;
        it does the first step. Here only the repeat timing starts. */
     volume_key_held_ = true;
     volume_key_direction_ = up ? 1 : -1;
-    volume_key_last_repeat_ = chVTGetSystemTimeX();
+    volume_key_last_repeat_ = now;
     volume_key_repeat_ms_ = kVolumeRepeatDelayMs;
     return;
   }
 
-  const systime_t now = chVTGetSystemTimeX();
+  /* Hold one key and tap the other: the repeat follows the key that is still down, not the
+     direction recorded last. The remaining key's own press already stepped once, so this
+     only re-arms the delay. */
+  const bool direction_key_down = (volume_key_direction_ > 0) ? up : down;
+  if (!direction_key_down) {
+    volume_key_direction_ = up ? 1 : -1;
+    volume_key_last_repeat_ = now;
+    volume_key_repeat_ms_ = kVolumeRepeatDelayMs;
+    return;
+  }
+
   if (TIME_I2MS(now - volume_key_last_repeat_) < volume_key_repeat_ms_) {
     return;
   }

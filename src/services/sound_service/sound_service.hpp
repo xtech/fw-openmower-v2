@@ -22,9 +22,15 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
     return IsRunning() && definitions_configured_;
   }
 
-  /** @brief Master volume the player currently uses (0..100). */
+  /**
+   * @brief Latest known master volume (0..100) - the base for the next key step.
+   *
+   * This is the last request (UI or high level), not necessarily what the player already
+   * uses: a request is applied with the next loop tick, so a key step has to continue from
+   * the request, not from the applied value.
+   */
   uint8_t GetVolume() const {
-    return volume_.load();
+    return requested_volume_.load();
   }
 
   /**
@@ -108,7 +114,7 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
 
   /** @brief Master volume the player uses and the Volume output reports (0..100). */
   etl::atomic<uint8_t> volume_{sound::kDefaultMasterVolume};
-  /** @brief Volume the UI asked for; applied by the next OnLoop() (see RequestVolume). */
+  /** @brief Latest requested master volume; the base the UI continues from (see GetVolume). */
   etl::atomic<uint8_t> requested_volume_{sound::kDefaultMasterVolume};
   etl::atomic<bool> volume_request_pending_{false};
   /** @brief When volume_ last changed, for the delayed flash write (service thread only). */

@@ -163,14 +163,14 @@ struct VersionedStruct {
     int mkdirp_result = file.mkdirp(T::PATH);
     if (mkdirp_result != LFS_ERR_OK) {
       ULOG_ERROR("Failed to create parent directories for %s: error=%d", T::PATH, mkdirp_result);
-      return mkdirp_result;
+      return false;
     }
 
     // Open file for writing
     int open_result = file.open(T::PATH, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC);
     if (open_result != LFS_ERR_OK) {
       ULOG_ERROR("Failed to open %s for writing: error=%d", T::PATH, open_result);
-      return open_result;
+      return false;
     }
 
     // Write binary struct directly
@@ -180,8 +180,8 @@ struct VersionedStruct {
       return false;
     }
 
-    file.sync();
-    return true;
+    // A failed flush is a failed save: without it a caller could not tell a lost write apart.
+    return file.sync() == LFS_ERR_OK;
   }
 };
 
