@@ -25,12 +25,13 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
   /**
    * @brief Latest known master volume (0..100) - the base for the next key step.
    *
-   * This is the last request (UI or high level), not necessarily what the player already
-   * uses: a request is applied with the next loop tick, so a key step has to continue from
-   * the request, not from the applied value.
+   * A request the service has not applied yet wins over the applied value (the service runs
+   * on its own 100 ms tick), so quick presses accumulate and the UI never continues from a
+   * stale value. Only RequestVolume() writes the pending value and only the service thread
+   * writes the applied one, so no request can be overwritten by a concurrent apply.
    */
   uint8_t GetVolume() const {
-    return requested_volume_.load();
+    return volume_request_pending_.load() ? requested_volume_.load() : volume_.load();
   }
 
   /**
@@ -114,7 +115,7 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
 
   /** @brief Master volume the player uses and the Volume output reports (0..100). */
   etl::atomic<uint8_t> volume_{sound::kDefaultMasterVolume};
-  /** @brief Latest requested master volume; the base the UI continues from (see GetVolume). */
+  /** @brief Volume the UI requested; only valid while volume_request_pending_ is set. */
   etl::atomic<uint8_t> requested_volume_{sound::kDefaultMasterVolume};
   etl::atomic<bool> volume_request_pending_{false};
   /** @brief When volume_ last changed, for the delayed flash write (service thread only). */

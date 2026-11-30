@@ -324,9 +324,9 @@ bool SaboCoverUIDisplay::HandleVolumeKey(const ButtonId button_id) {
 }
 
 void SaboCoverUIDisplay::AdjustVolume(const int8_t direction, const bool announce) {
-  /* The service owns the value: GetVolume() is the last request, so a request that is not
-     applied yet (the service runs on its own 100 ms tick) still accumulates - and a high
-     level override is picked up instead of continuing from a stale toast value. */
+  /* The service owns the value: GetVolume() reports a request that is not applied yet
+     (the service runs on its own 100 ms tick) before the applied value, so two quick presses
+     accumulate - and a high level override is picked up instead of a stale toast value. */
   const uint8_t current = sound_service.GetVolume();
   const int16_t target = static_cast<int16_t>(current) + static_cast<int16_t>(direction * kVolumeStep);
   const uint8_t volume = (target < 0) ? 0U : ((target > 100) ? 100U : static_cast<uint8_t>(target));
