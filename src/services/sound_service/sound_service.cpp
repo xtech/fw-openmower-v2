@@ -99,12 +99,16 @@ void SoundService::SetVolume(const uint8_t volume) {
 }
 
 void SoundService::ApplyVolumeRequest() {
-  /* exchange() first: a request that arrives while this one is being applied sets the flag
-     again (and its value is then applied by the next loop). */
-  if (!volume_request_pending_.exchange(false)) {
+  const uint16_t pending = pending_volume_.load();
+  if (pending == 0U) {
     return;
   }
-  SetVolume(requested_volume_.load());
+  /* Apply first, retire afterwards: a GetVolume() in between has to see the request, not the
+     previous applied value. The compare_exchange retires exactly the word that was applied -
+     a request (or a high level override) that changed it in the meantime survives. */
+  SetVolume(static_cast<uint8_t>(pending & 0xFFU));
+  uint16_t expected = pending;
+  pending_volume_.compare_exchange_strong(expected, 0U);
 }
 
 void SoundService::SaveVolumeWhenSettled() {
@@ -126,10 +130,15 @@ void SoundService::OnVolumeChanged(const int8_t& new_value) {
   /* A negative value means "keep what the firmware has stored" (the high level sends -1
      by default), so only an explicit 0..100 touches the player. The value is clamped here,
      not only inside set_volume(), because the Volume output has to report what is actually
-     played. */
+     played.
+
+     The high level's value is the newer decision: retire a UI request that is still in
+     flight, so the next key step continues from here (last event wins). A request that
+     arrives after this store is newer again and survives. */
   if (new_value < 0) {
     return;
   }
+  pending_volume_.store(0U);
   SetVolume(static_cast<uint8_t>(new_value));
 }
 

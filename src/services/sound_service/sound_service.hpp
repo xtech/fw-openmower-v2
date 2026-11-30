@@ -26,25 +26,26 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
    * @brief Latest known master volume (0..100) - the base for the next key step.
    *
    * A request the service has not applied yet wins over the applied value (the service runs
-   * on its own 100 ms tick), so quick presses accumulate and the UI never continues from a
-   * stale value. Only RequestVolume() writes the pending value and only the service thread
-   * writes the applied one, so no request can be overwritten by a concurrent apply.
+   * on its own 100 ms tick), so quick presses accumulate. The request's value and its
+   * "pending" flag share one atomic word, so a pending value can never be read without its
+   * flag - and the service retires exactly the request it applied (see ApplyVolumeRequest).
    */
   uint8_t GetVolume() const {
-    return volume_request_pending_.load() ? requested_volume_.load() : volume_.load();
+    const uint16_t pending = pending_volume_.load();
+    return (pending != 0U) ? static_cast<uint8_t>(pending & 0xFFU) : volume_.load();
   }
 
   /**
    * @brief Request a new master volume (0..100) from the UI thread.
    *
-   * Only records the wish (atomics); the service thread applies it in OnLoop(): clamp,
-   * player, Volume output and the delayed flash write all stay on one thread, so the
+   * Only records the wish (one atomic word); the service thread applies it in OnLoop():
+   * clamp, player, Volume output and the delayed flash write all stay on one thread, so the
    * caller never touches the player or the packet layer. The request also works while
-   * the service is not claimed, i.e. without any high level.
+   * the service is not claimed, i.e. without any high level. A high level update that
+   * arrives later supersedes a request that is still in flight (last event wins).
    */
   void RequestVolume(uint8_t volume) {
-    requested_volume_.store(volume);
-    volume_request_pending_.store(true);
+    pending_volume_.store(static_cast<uint16_t>(kPendingFlag | volume));
   }
 
   /** @brief Play one catalogued sound as UI feedback (the volume keys). */
@@ -115,9 +116,15 @@ class SoundService : public SoundServiceBase, public sound::SoundOutput {
 
   /** @brief Master volume the player uses and the Volume output reports (0..100). */
   etl::atomic<uint8_t> volume_{sound::kDefaultMasterVolume};
-  /** @brief Volume the UI requested; only valid while volume_request_pending_ is set. */
-  etl::atomic<uint8_t> requested_volume_{sound::kDefaultMasterVolume};
-  etl::atomic<bool> volume_request_pending_{false};
+  /**
+   * @brief One atomic word for "the UI wants X": bits 0..7 = volume, bit 8 = request set.
+   *
+   * A single word instead of a value plus a flag, so a reader can never see the flag without
+   * its value and the service can retire exactly the request it applied
+   * (compare_exchange in ApplyVolumeRequest).
+   */
+  etl::atomic<uint16_t> pending_volume_{0U};
+  static constexpr uint16_t kPendingFlag = 0x100U;
   /** @brief When volume_ last changed, for the delayed flash write (service thread only). */
   uint32_t volume_change_ms_ = 0;
   bool volume_save_pending_ = false;
