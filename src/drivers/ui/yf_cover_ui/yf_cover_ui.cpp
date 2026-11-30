@@ -31,6 +31,12 @@ static constexpr uint32_t VERSION_POLL_MS = 5000;    ///< How often to poll UI v
 static constexpr uint32_t VERSION_TIMEOUT_MS = 250;  ///< How long to wait for version reply
 static constexpr uint32_t LED_UPDATE_INTERVAL_DEFAULT_MS = 1000;
 
+// Volume keys of the graphically modded panels (MON/TUE on the calendar panels, see
+// CoverUI/Firmware/CoverUI/YardForce/include/Buttons.hpp). Same ids the old low level used.
+static constexpr uint8_t BUTTON_VOLUME_UP = 8;
+static constexpr uint8_t BUTTON_VOLUME_DOWN = 9;
+static constexpr uint8_t VOLUME_STEP = 5;  ///< Step per key press, same as the Sabo cover UI
+
 static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
 
 // Events signaled from the UART ISRs to the comms thread.
@@ -204,6 +210,7 @@ bool YFCoverUI::OnStart() {
     }
     if (uart_ != nullptr) uartStopReceive(uart_);
   }
+  // Note: ThreadFunc() re-arms reception by itself if the protocol gets enabled afterwards.
 
   // Always set MUX for v1.2.0+ (even if no hall_mux was configured, default to OM-XHST/robot-adaptor plug)
   if (!is_pre_v120) {
@@ -222,10 +229,10 @@ void YFCoverUI::ThreadHelper(void* instance) {
 }
 
 void YFCoverUI::ThreadFunc() {
-  // Schedule the first version poll immediately and the first LED update after 500 ms.
+  // Schedule the first version poll immediately and the first UI update after 500 ms.
   systime_t last_version_poll = chVTGetSystemTimeX() - TIME_MS2I(VERSION_POLL_MS);
   systime_t version_request = 0;  // systime of the pending version request
-  systime_t last_led_update = chVTGetSystemTimeX() - TIME_MS2I(500);
+  systime_t last_ui_update = chVTGetSystemTimeX() - TIME_MS2I(500);
 
   // Boot presence probe: if no response arrives within PRESENCE_PROBE_MS, declare the
   // panel "not found" once. HandleVersion() logs "connected" if it responds first.
@@ -236,6 +243,17 @@ void YFCoverUI::ThreadFunc() {
     if (protocol_ != YFCoverUIProtocol::OM) {
       chThdSleepMilliseconds(100);
       continue;
+    }
+
+    // Self-healing re-arm: OnStart() stops reception whenever no protocol is configured at
+    // service start (a valid configuration then). If the protocol is enabled later (the input
+    // config can arrive before or after the service configuration), nothing would restart the
+    // DMA, so the panel would stay unheard until the next reboot. Arm it here once.
+    if (uart_ != nullptr && uart_->rxstate == UART_RX_IDLE) {
+      rx_seen_len_ = 0;
+      rx_len_ = 0;
+      uartStartReceive(uart_, DMA_RX_BUFFER_SIZE, const_cast<uint8_t*>(dma_rx_buffer_));
+      ULOG_INFO("YFCoverUI: re-armed UART reception");
     }
 
     // --- Wait for RX events; the 100 ms timeout keeps the periodic poll/LED timing responsive ---
@@ -288,10 +306,19 @@ void YFCoverUI::ThreadFunc() {
       version_pending_ = true;
     }
 
-    // --- Periodic LED update ---
-    if (chVTTimeElapsedSinceX(last_led_update) >= TIME_MS2I(ui_interval_)) {
-      SendLeds();
-      last_led_update = chVTGetSystemTimeX();
+    // --- Emergency change -> push ll_status immediately ---
+    // The graphical panel displays the emergency state, so don't make it wait for the next
+    // UI interval. GetEmergencyReasons() only reads the emergency service's cached reasons.
+    const uint8_t emergency_bitmask = BuildEmergencyBitmask();
+    if (emergency_bitmask != last_ll_emergency_) {
+      last_ll_emergency_ = emergency_bitmask;
+      if (topic_bitmask_ & Topic_set_ll_status) SendStatus(emergency_bitmask);
+    }
+
+    // --- Periodic UI update (every topic the panel subscribed to) ---
+    if (chVTTimeElapsedSinceX(last_ui_update) >= TIME_MS2I(ui_interval_)) {
+      SendSubscribed(emergency_bitmask);
+      last_ui_update = chVTGetSystemTimeX();
     }
   }
 }
@@ -302,13 +329,17 @@ void YFCoverUI::ThreadFunc() {
 
 void YFCoverUI::SendMessage(const void* msg, size_t size) {
   // Verify at compile time that every known protocol message fits in tx_buf_ after COBS encoding.
-  static constexpr size_t kMaxMsg =
-      std::max(sizeof(msg_get_version),
-               std::max(sizeof(msg_set_buzzer),
-                        std::max(sizeof(msg_set_leds),
-                                 std::max(sizeof(msg_event_button),
-                                          std::max(sizeof(msg_event_emergency),
-                                                   std::max(sizeof(msg_event_rain), sizeof(msg_event_subscribe)))))));
+  static constexpr size_t kMaxMsg = std::max(
+      sizeof(msg_set_ll_status),  // largest message: 38 bytes
+      std::max(
+          sizeof(msg_get_version),
+          std::max(
+              sizeof(msg_set_buzzer),
+              std::max(sizeof(msg_set_leds),
+                       std::max(sizeof(msg_set_hl_state),
+                                std::max(sizeof(msg_event_button),
+                                         std::max(sizeof(msg_event_emergency),
+                                                  std::max(sizeof(msg_event_rain), sizeof(msg_event_subscribe)))))))));
   static_assert(kMaxMsg + (kMaxMsg / 254) + 2 <= TX_BUF_SIZE,
                 "TX_BUF_SIZE too small for largest protocol message after COBS encoding");
 
@@ -339,6 +370,93 @@ void YFCoverUI::SendLeds() {
   BuildLedMessage(leds_msg);
   leds_msg.crc = CalcCRC(reinterpret_cast<const uint8_t*>(&leds_msg), sizeof(leds_msg) - sizeof(leds_msg.crc));
   SendMessage(&leds_msg, sizeof(leds_msg));
+}
+
+void YFCoverUI::SendSubscribed(const uint8_t emergency_bitmask) {
+  // Same order as the old low level: LEDs first, then the extended status topics.
+  if (topic_bitmask_ & Topic_set_leds) SendLeds();
+  if (topic_bitmask_ & Topic_set_ll_status) SendStatus(emergency_bitmask);
+  if (topic_bitmask_ & Topic_set_hl_state) SendHighLevelState();
+}
+
+void YFCoverUI::SendStatus(const uint8_t emergency_bitmask) {
+  msg_set_ll_status msg{};
+  msg.type = Set_LL_Status;
+
+  // ---- Status bits ----
+  msg.status_bitmask = LL_STATUS_BIT_INITIALIZED;
+  if (high_level_service.GetStateId() != HighLevelStatus::UNKNOWN) msg.status_bitmask |= LL_STATUS_BIT_RASPI_POWER;
+  if (ui_available_) msg.status_bitmask |= LL_STATUS_BIT_UI_AVAIL;
+  if (rain_detected_) msg.status_bitmask |= LL_STATUS_BIT_RAIN;
+  if (robot != nullptr && robot->HasSound()) msg.status_bitmask |= LL_STATUS_BIT_SOUND_AVAIL;
+  // LL_STATUS_BIT_SOUND_BUSY stays clear: the sound service has no "is playing" query and the
+  // panel does not evaluate the bit.
+
+  // ---- Charger / battery ----
+  const float adapter_volts = power_service.GetAdapterVolts();
+  const float battery_volts = power_service.GetBatteryVolts();
+  const float charge_current = power_service.GetChargeCurrent();
+  // Same "docked and actually charging" criterion as the charging LED (see BuildLedMessage())
+  if (!std::isnan(adapter_volts) && !std::isnan(charge_current) && adapter_volts > 20.0f && charge_current > 0.05f) {
+    msg.status_bitmask |= LL_STATUS_BIT_CHARGING;
+  }
+
+  msg.emergency_bitmask = emergency_bitmask;
+  msg.v_charge = std::isnan(adapter_volts) ? 0.0f : adapter_volts;
+  msg.v_battery = std::isnan(battery_volts) ? 0.0f : battery_volts;
+  msg.charging_current = std::isnan(charge_current) ? 0.0f : charge_current;
+
+  // Battery state of charge in percent (informational, the panel draws the bars from the voltage)
+  const float battery_pct = power_service.GetBatteryPercent();  // 0.0-1.0, NaN if unknown
+  if (!std::isnan(battery_pct)) {
+    const float pct = battery_pct * 100.0f;
+    msg.batt_percentage = (pct <= 0.0f) ? 0U : ((pct >= 100.0f) ? 100U : static_cast<uint8_t>(std::round(pct)));
+  }
+
+  msg.crc = CalcCRC(reinterpret_cast<const uint8_t*>(&msg), sizeof(msg) - sizeof(msg.crc));
+  SendMessage(&msg, sizeof(msg));
+}
+
+void YFCoverUI::SendHighLevelState() {
+  msg_set_hl_state msg{};
+  msg.type = Set_HL_State;
+  // HighLevelStatus already encodes the mode in bits 0-5 and the substate in bits 6-7, which is
+  // exactly the layout the panel expects (see HighLevelState in the old low level).
+  msg.current_mode = static_cast<uint8_t>(high_level_service.GetStateId());
+
+  // GetGpsQuality() is a 0.0-1.0 fraction here (negative = no fix), the panel wants 0-100 %.
+  const float gps_quality = high_level_service.GetGpsQuality();
+  if (!std::isnan(gps_quality) && gps_quality > 0.0f) {
+    const float pct = gps_quality * 100.0f;
+    msg.gps_quality = (pct >= 100.0f) ? 100U : static_cast<uint8_t>(std::round(pct));
+  }
+
+  msg.crc = CalcCRC(reinterpret_cast<const uint8_t*>(&msg), sizeof(msg) - sizeof(msg.crc));
+  SendMessage(&msg, sizeof(msg));
+}
+
+uint8_t YFCoverUI::BuildEmergencyBitmask() {
+  // The emergency service knows the coarser Stop/Lift/Collision reasons (including the panel's
+  // own Get_Emergency state, which reaches it through the configured inputs), the panel wants
+  // the 5 bit CoverUI layout. Both stop and both lift bits are asserted together.
+  const uint16_t reasons = emergency_service.GetEmergencyReasons();
+
+  uint8_t mask = 0;
+  if (reasons & EmergencyReason::LATCH) mask |= Emergency_latch;
+  if (reasons & EmergencyReason::STOP) mask |= Emergency_stop1 | Emergency_stop2;
+  if (reasons & (EmergencyReason::LIFT | EmergencyReason::LIFT_MULTIPLE)) mask |= Emergency_lift1 | Emergency_lift2;
+  return mask;
+}
+
+void YFCoverUI::AdjustVolume(const int8_t direction) {
+  // The service owns the volume: GetVolume() already reports a request that is not applied yet,
+  // so quick presses accumulate. Mirrors SaboCoverUIDisplay::AdjustVolume().
+  const uint8_t current = sound_service.GetVolume();
+  const int16_t target = static_cast<int16_t>(current) + static_cast<int16_t>(direction * VOLUME_STEP);
+  const uint8_t volume = (target < 0) ? 0U : ((target > 100) ? 100U : static_cast<uint8_t>(target));
+
+  sound_service.RequestVolume(volume);
+  sound_service.PlayUiSound((direction > 0) ? SoundId::VOLUME_UP : SoundId::VOLUME_DOWN);
 }
 
 void YFCoverUI::BuildLedMessage(msg_set_leds& msg) {
@@ -535,6 +653,12 @@ void YFCoverUI::HandleButton(const msg_event_button* msg) {
   const uint8_t btn_id = static_cast<uint8_t>(msg->button_id & 0x7F);
   const bool long_press = (msg->press_duration >= 1);
 
+  // Volume keys of the graphical panels step the low-level master volume (the low level owns it,
+  // see SoundService). They are still forwarded to the input pipeline below.
+  if ((btn_id == BUTTON_VOLUME_UP || btn_id == BUTTON_VOLUME_DOWN) && robot != nullptr && robot->HasSound()) {
+    AdjustVolume((btn_id == BUTTON_VOLUME_UP) ? 1 : -1);
+  }
+
   // Inject press into any registered Input configured as a button with matching button_id.
   // Button inputs are identified by bit 7 of channel being set (BUTTON_FLAG).
   // Bits [6:0] of channel carry the configured button_id.
@@ -565,6 +689,16 @@ void YFCoverUI::HandleSubscribe(const msg_event_subscribe* msg) {
     ui_interval_ = msg->interval;
   } else if (msg->interval > 0) {
     ULOG_WARNING("YFCoverUI: ignoring out-of-range interval %u ms", msg->interval);
+  }
+
+  if (msg->topic_bitmask != topic_bitmask_) {
+    topic_bitmask_ = msg->topic_bitmask;
+    ULOG_INFO("YFCoverUI: panel subscribed topics 0x%02X", msg->topic_bitmask);
+    // Answer a (re)subscription right away instead of waiting for the next interval - a panel
+    // that just rebooted would otherwise show empty values for up to one interval.
+    const uint8_t emergency_bitmask = BuildEmergencyBitmask();
+    last_ll_emergency_ = emergency_bitmask;
+    SendSubscribed(emergency_bitmask);
   }
 }
 

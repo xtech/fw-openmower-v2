@@ -34,6 +34,7 @@ enum class YFCoverUIProtocol : uint8_t {
 // ---- Message type identifiers ----
 
 enum YFCoverUIType : uint8_t {
+  // Base protocol, shared with the stock C500 panel
   Get_Version = 0xB0,    ///< Version exchange / UI presence check (bidirectional)
   Set_Buzzer = 0xB1,     ///< Firmware → UI: control buzzer pattern
   Set_LEDs = 0xB2,       ///< Firmware → UI: update 18 LED states
@@ -41,6 +42,10 @@ enum YFCoverUIType : uint8_t {
   Get_Emergency = 0xB4,  ///< UI → Firmware: emergency button / sensor states (YardForce Cover UI)
   Get_Rain = 0xB5,       ///< UI → Firmware: rain sensor reading (YardForce Cover UI)
   Get_Subscribe = 0xB6,  ///< UI → Firmware: subscribe to periodic data topics
+  // Extended topics of the graphically modded panels (display firmware: CoverUI/Firmware/CoverUI,
+  // YardForce/include/datatypes.h). Only sent while the panel is subscribed to the topic.
+  Set_LL_Status = 0x01,  ///< Firmware → UI: low-level status (topic "set_ll_status")
+  Set_HL_State = 0x43,   ///< Firmware → UI: high-level state (topic "set_hl_state")
 };
 
 // ---- LED identifiers (18 LEDs total) ----
@@ -92,6 +97,19 @@ enum Topic_state : uint8_t {
   Topic_set_leds = 1 << 0,       ///< Subscribe to LED update messages
   Topic_set_ll_status = 1 << 1,  ///< Subscribe to low-level status messages
   Topic_set_hl_state = 1 << 2,   ///< Subscribe to high-level state messages
+};
+
+// ---- msg_set_ll_status.status_bitmask ----
+
+enum LLStatusBits : uint8_t {
+  LL_STATUS_BIT_INITIALIZED = 1 << 0,  ///< Firmware setup finished, other bits are meaningful
+  LL_STATUS_BIT_RASPI_POWER = 1 << 1,  ///< High level (Raspberry) is running
+  LL_STATUS_BIT_CHARGING = 1 << 2,     ///< Charging active
+  LL_STATUS_BIT_FREE = 1 << 3,         ///< Reserved (ESC shutdown on the old low level)
+  LL_STATUS_BIT_RAIN = 1 << 4,         ///< Rain detected
+  LL_STATUS_BIT_SOUND_AVAIL = 1 << 5,  ///< Board has a sound chip
+  LL_STATUS_BIT_SOUND_BUSY = 1 << 6,   ///< Sound is currently playing
+  LL_STATUS_BIT_UI_AVAIL = 1 << 7,     ///< Cover UI panel is responding
 };
 
 // ---- Message structures (packed, CRC-16 over all bytes except the crc field itself) ----
@@ -157,6 +175,38 @@ struct msg_event_subscribe {
   uint8_t topic_bitmask;  ///< Bitmask of topics to receive, see Topic_state
   uint16_t interval;      ///< Update interval in ms
   uint16_t crc;           ///< CRC-16/CCITT
+};
+
+/**
+ * @brief Low-level status for the graphical CoverUI (topic Topic_set_ll_status).
+ *
+ * Byte layout is dictated by the panel firmware (ll_status in
+ * CoverUI/Firmware/CoverUI/YardForce/include/datatypes.h) and must not be changed.
+ * The packed layout puts floats on odd offsets on purpose; the panel expects exactly that.
+ */
+struct msg_set_ll_status {
+  uint8_t type;               ///< YFCoverUIType::Set_LL_Status
+  uint8_t status_bitmask;     ///< see LLStatusBits
+  float uss_ranges_m[5];      ///< USS ranges in m (this board has no USS, all 0)
+  uint8_t emergency_bitmask;  ///< Emergency_state bitmask (bit0 latch, bit1 stop1, bit2 stop2, bit3 lift1, bit4 lift2)
+  float v_charge;             ///< Adapter/charge voltage [V]
+  float v_battery;            ///< Battery voltage [V]
+  float charging_current;     ///< Charge current [A]
+  uint8_t batt_percentage;    ///< Battery state of charge [%]
+  uint16_t crc;               ///< CRC-16/CCITT
+};
+
+/**
+ * @brief High-level state for the graphical CoverUI (topic Topic_set_hl_state).
+ *
+ * Byte layout is dictated by the panel firmware (ll_high_level_state in
+ * CoverUI/Firmware/CoverUI/YardForce/include/datatypes.h).
+ */
+struct msg_set_hl_state {
+  uint8_t type;          ///< YFCoverUIType::Set_HL_State
+  uint8_t current_mode;  ///< HighLevelStatus: mode in bits 0–5, substate in bits 6–7
+  uint8_t gps_quality;   ///< GPS quality in percent (0–100), 0 = no fix
+  uint16_t crc;          ///< CRC-16/CCITT
 };
 
 #pragma pack(pop)

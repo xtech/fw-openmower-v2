@@ -14,7 +14,9 @@
  * The YF Cover UI board communicates via UART7 at 115200 baud using COBS packet framing
  * and CRC-16/CCITT error detection. This driver:
  *  - Polls the YF Cover UI for presence every 5 s
- *  - Sends LED state updates at a configurable interval (default 1 s)
+ *  - Serves the panel's topic subscriptions (msg_event_subscribe) at the requested interval:
+ *    Set_LEDs for the stock C500 panel (default subscription) and the extended
+ *    Set_LL_Status / Set_HL_State topics of the graphically modded panels
  *  - Forwards button events and emergency signals to the InputService
  *  - Reads rain sensor data from the YF Cover UI board
  *
@@ -142,7 +144,15 @@ class YFCoverUI : public InputDriver {
   etl::atomic<bool> ui_present_{false};      ///< latched: true once the panel has responded at least once
   etl::atomic<uint8_t> emergency_state_{0};  ///< Last received emergency bitmask
   etl::atomic<bool> rain_detected_{false};
-  uint16_t ui_interval_ = 1000;  ///< LED update interval in ms (from Subscribe msg)
+  uint16_t ui_interval_ = 1000;  ///< UI update interval in ms (from Subscribe msg)
+
+  // Topics the panel subscribed to (msg_event_subscribe.topic_bitmask, see Topic_state).
+  // Default is the stock C500 behaviour: that panel never subscribes and only wants LEDs.
+  // Written and read on the comms thread only → a plain byte is safe.
+  uint8_t topic_bitmask_ = Topic_set_leds;
+  // Emergency bitmask of the last ll_status. Only used to push a change out immediately
+  // instead of waiting for the next UI interval. Comms thread only.
+  uint8_t last_ll_emergency_ = 0;
 
   // Version handshake state. Only touched on the comms thread (ThreadFunc polls,
   // HandleVersion() clears on a reply), so a plain bool is safe.
@@ -173,8 +183,9 @@ class YFCoverUI : public InputDriver {
   uint8_t decode_buf_[DECODE_BUF_SIZE]{};
 
   // DMA-safe TX buffer (avoid sending from the stack/DTCM). Only ever written/sent on the
-  // comms thread, so no locking is required. Largest sent message is sizeof(msg_set_leds)=12.
-  static constexpr size_t TX_BUF_SIZE = 32;
+  // comms thread, so no locking is required. Largest sent message is
+  // sizeof(msg_set_ll_status)=38 bytes (plus COBS overhead and the delimiter).
+  static constexpr size_t TX_BUF_SIZE = 48;
   uint8_t tx_buf_[TX_BUF_SIZE]{};
 
   // Thread
@@ -194,8 +205,9 @@ class YFCoverUI : public InputDriver {
    *
    * Waits on RX events (DMA wrap / 0x00 character match) with a short timeout, drains
    * newly received DMA bytes via ProcessRxBytes(), runs the boot presence probe, polls
-   * the panel for its version every 5 s, enforces the version-reply timeout, and sends
-   * periodic LED updates at ui_interval_.
+   * the panel for its version every 5 s, enforces the version-reply timeout, pushes
+   * emergency changes out immediately and serves the panel's topic subscriptions at
+   * ui_interval_.
    */
   void ThreadFunc();
 
@@ -216,6 +228,46 @@ class YFCoverUI : public InputDriver {
 
   /** @brief Build the current LED state (via BuildLedMessage()) and send it to the panel. */
   void SendLeds();
+
+  /**
+   * @brief Send all messages the panel is currently subscribed to.
+   *
+   * Dispatches on topic_bitmask_ (see Topic_state): Set_LEDs for Topic_set_leds (the stock
+   * C500 panel), Set_LL_Status for Topic_set_ll_status and Set_HL_State for Topic_set_hl_state
+   * (the graphically modded panels). Must only be called from the comms thread.
+   * @param emergency_bitmask  Emergency bitmask for ll_status, see BuildEmergencyBitmask().
+   */
+  void SendSubscribed(uint8_t emergency_bitmask);
+
+  /**
+   * @brief Build and send the low-level status (YFCoverUIType::Set_LL_Status).
+   *
+   * Carries everything the graphical panel displays about the mower itself: status bits,
+   * emergency bitmask, charger/battery values and the state of charge.
+   * @param emergency_bitmask  Emergency bitmask, see BuildEmergencyBitmask().
+   */
+  void SendStatus(uint8_t emergency_bitmask);
+
+  /** @brief Build and send the high-level state (YFCoverUIType::Set_HL_State). */
+  void SendHighLevelState();
+
+  /**
+   * @brief Emergency bitmask as the panel expects it in ll_status.emergency_bitmask.
+   *
+   * The panel uses the 5-bit CoverUI layout (bit 0 latch, bit 1 stop1, bit 2 stop2, bit 3 lift1,
+   * bit 4 lift2, see Emergency_state), while the low level knows the coarser
+   * Stop/Lift/Collision reasons. Both stop bits and both lift bits are set together.
+   */
+  static uint8_t BuildEmergencyBitmask();
+
+  /**
+   * @brief Step the master volume, used by the graphical panels' volume keys.
+   *
+   * Records a wish at the SoundService (which owns the volume and applies it on its own
+   * thread) and plays the volume feedback sound. Mirrors the Sabo cover UI behaviour.
+   * @param direction  +1 for louder, -1 for quieter.
+   */
+  static void AdjustVolume(int8_t direction);
 
   /**
    * @brief Populate an LED message from current mower state.
@@ -256,6 +308,9 @@ class YFCoverUI : public InputDriver {
 
   /**
    * @brief Handle a button event by injecting a press into matching button Inputs.
+   *
+   * Volume keys of the graphical panels (button_id 8/9) additionally step the low-level
+   * master volume; they are still forwarded as input events like every other button.
    * @param msg  The received button event (button_id and press_duration).
    */
   void HandleButton(const msg_event_button* msg);
@@ -273,7 +328,10 @@ class YFCoverUI : public InputDriver {
   void HandleRain(const msg_event_rain* msg);
 
   /**
-   * @brief Handle a subscribe event: adopt the requested LED update interval.
+   * @brief Handle a subscribe event: adopt the requested topics and update interval.
+   *
+   * The panel re-sends its subscription periodically, so this also acts as its heartbeat
+   * for the topic selection.
    * @param msg  The received subscribe event (topic bitmask and interval).
    */
   void HandleSubscribe(const msg_event_subscribe* msg);
