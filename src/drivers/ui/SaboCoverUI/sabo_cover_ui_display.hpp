@@ -29,6 +29,7 @@
 #include "../lvgl/sabo/sabo_screen_inputs.hpp"
 #include "../lvgl/sabo/sabo_screen_main.hpp"
 #include "../lvgl/sabo/sabo_screen_settings.hpp"
+#include "../lvgl/sabo/sabo_toast_volume.hpp"
 #include "../lvgl/screen_base.hpp"
 #include "ch.h"
 #include "robots/include/sabo_common.hpp"
@@ -110,7 +111,20 @@ class SaboCoverUIDisplay {
   SaboMenuMain* menu_main_ = nullptr;
   SaboScreenBase* active_screen_ = nullptr;
 
-  const ButtonCheckCallback& button_check_callback_;
+  /** @brief The transient volume toast; only exists while it is visible. */
+  SaboToastVolume* volume_toast_ = nullptr;
+  /** @brief When the toast hides (extended by every volume key press/repeat). */
+  systime_t volume_toast_shown_at_ = 0;
+  /** @brief Hold-to-repeat state of the volume keys (see TickVolumeKeys). */
+  bool volume_key_held_ = false;
+  int8_t volume_key_direction_ = 0;
+  systime_t volume_key_last_repeat_ = 0;
+  uint32_t volume_key_repeat_ms_ = 0;
+
+  /* By value: the controller passes a temporary delegate (create<...>(*this)), so a
+     reference member would dangle after construction - the same reason
+     SaboInputDeviceKeypad keeps its own copy. */
+  const ButtonCheckCallback button_check_callback_;
 
   SaboInputDeviceKeypad keypad_device_;
   lv_group_t* input_group_ = nullptr;
@@ -123,10 +137,25 @@ class SaboCoverUIDisplay {
     }
   }
 
+  /**
+   * @brief UP/DOWN on the main screen change the master volume.
+   * @return true if the key was a volume key (and was consumed).
+   */
+  bool HandleVolumeKey(ButtonId button_id);
+  /** @brief Change the volume by one step and show (or extend) the toast. */
+  void AdjustVolume(int8_t direction, bool announce);
+  /** @brief Create the toast if needed, show the volume and restart its timeout. */
+  void ShowVolumeToast(uint8_t volume);
+  /** @brief Delete the toast (screen change, menu, timeout). */
+  void HideVolumeToast();
+  /** @brief Repeat a held volume key; called from Tick(). */
+  void TickVolumeKeys();
+
   template <typename ScreenT>
   void SwitchToScreen(ScreenT*& screen_ptr) {
     // If menu is open, hide it immediately (without animation) before switching screens
     SafeDelete(menu_main_);
+    SafeDelete(volume_toast_);
 
     if (active_screen_) {
       active_screen_->Deactivate();

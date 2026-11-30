@@ -16,7 +16,17 @@
 
 #include "sabo_cover_ui_display.hpp"
 
+#include <services.hpp>
+
 namespace xbot::driver::ui {
+
+/** Master volume step of one UP/DOWN key press (percent). */
+static constexpr uint8_t kVolumeStep = 5U;
+/** How long the toast stays after the last key press (ms). */
+static constexpr uint32_t kVolumeToastMs = 2000U;
+/** Hold-to-repeat: first repeat after the press, then at the repeat interval (ms). */
+static constexpr uint32_t kVolumeRepeatDelayMs = 500U;
+static constexpr uint32_t kVolumeRepeatIntervalMs = 150U;
 
 SaboCoverUIDisplay::SaboCoverUIDisplay(const xbot::driver::sabo::config::Lcd* lcd_cfg,
                                        const ButtonCheckCallback& button_check_callback)
@@ -95,6 +105,7 @@ void SaboCoverUIDisplay::ShowBootScreen() {
 
 void SaboCoverUIDisplay::ShowMainScreen() {
   SafeDelete(menu_main_);
+  SafeDelete(volume_toast_);
 
   if (active_screen_) {
     active_screen_->Deactivate();
@@ -117,8 +128,10 @@ void SaboCoverUIDisplay::ShowMenu() {
     return;
   }
 
-  // Delete old menu if exists (cleanup from previous hide)
+  // Delete old menu if exists (cleanup from previous hide) and the transient volume toast:
+  // the menu is the user's next interaction, the toast would only be in its way.
   SafeDelete(menu_main_);
+  SafeDelete(volume_toast_);
 
   menu_main_ = new SaboMenuMain();
 
@@ -211,6 +224,12 @@ void SaboCoverUIDisplay::Tick() {
   } else if (active_screen_) {
     // Call active screen's Tick method for screen-specific updates
     active_screen_->Tick();
+
+    // Volume toast and hold-to-repeat only matter while the display is awake.
+    if (volume_toast_ && chVTTimeElapsedSinceX(volume_toast_shown_at_) > TIME_MS2I(kVolumeToastMs)) {
+      HideVolumeToast();
+    }
+    TickVolumeKeys();
   }
 
   lv_timer_handler();
@@ -233,6 +252,12 @@ bool SaboCoverUIDisplay::OnButtonPress(ButtonId button_id) {
   // If main menu isn't open, let the active screen handle the button first
   if (!menu_main_ && active_screen_->OnButtonPress(button_id)) {
     return true;  // Handled by screen
+  }
+
+  // Volume keys: only on the main screen. In the menu and in the settings UP/DOWN move the
+  // focus, so the volume must not take them there.
+  if (!menu_main_ && active_screen_->GetScreenId() == ScreenId::MAIN && HandleVolumeKey(button_id)) {
+    return true;  // Handled by the volume control
   }
 
   // If screen didn't handle it, global button logic here
@@ -279,6 +304,100 @@ bool SaboCoverUIDisplay::OnButtonPress(ButtonId button_id) {
     default: break;
   }
   return false;  // Not handled
+}
+
+bool SaboCoverUIDisplay::HandleVolumeKey(const ButtonId button_id) {
+  if (button_id != ButtonId::UP && button_id != ButtonId::DOWN) {
+    return false;
+  }
+
+  const int8_t direction = (button_id == ButtonId::UP) ? 1 : -1;
+  AdjustVolume(direction, true);
+
+  // The press also arms the hold-to-repeat; TickVolumeKeys() continues from here while the
+  // key stays down (the controller only reports the edge).
+  volume_key_held_ = true;
+  volume_key_direction_ = direction;
+  volume_key_last_repeat_ = chVTGetSystemTimeX();
+  volume_key_repeat_ms_ = kVolumeRepeatDelayMs;
+  return true;
+}
+
+void SaboCoverUIDisplay::AdjustVolume(const int8_t direction, const bool announce) {
+  /* The service owns the value: GetVolume() reports a request that is not applied yet
+     (the service runs on its own 100 ms tick) before the applied value, so two quick presses
+     accumulate - and a high level override is picked up instead of a stale toast value. */
+  const uint8_t current = sound_service.GetVolume();
+  const int16_t target = static_cast<int16_t>(current) + static_cast<int16_t>(direction * kVolumeStep);
+  const uint8_t volume = (target < 0) ? 0U : ((target > 100) ? 100U : static_cast<uint8_t>(target));
+
+  sound_service.RequestVolume(volume);
+  if (announce) {
+    // Only on a real press, not on every repeat: the rising/falling figure is already
+    // faster than the repeat interval and would smear into one tone.
+    sound_service.PlayUiSound((direction > 0) ? SoundId::VOLUME_UP : SoundId::VOLUME_DOWN);
+  }
+  ShowVolumeToast(volume);
+}
+
+void SaboCoverUIDisplay::ShowVolumeToast(const uint8_t volume) {
+  if (!volume_toast_ && active_screen_ && active_screen_->GetLvScreen()) {
+    volume_toast_ = new SaboToastVolume(active_screen_->GetLvScreen());
+  }
+  if (volume_toast_) {
+    volume_toast_->SetVolume(volume);
+  }
+  volume_toast_shown_at_ = chVTGetSystemTimeX();
+}
+
+void SaboCoverUIDisplay::HideVolumeToast() {
+  SafeDelete(volume_toast_);
+}
+
+void SaboCoverUIDisplay::TickVolumeKeys() {
+  // Same condition as HandleVolumeKey: the volume keys belong to the main screen.
+  if (menu_main_ || active_screen_ == nullptr || active_screen_->GetScreenId() != ScreenId::MAIN ||
+      !button_check_callback_) {
+    volume_key_held_ = false;
+    return;
+  }
+
+  const bool up = button_check_callback_(ButtonId::UP);
+  const bool down = button_check_callback_(ButtonId::DOWN);
+  if (!up && !down) {
+    volume_key_held_ = false;
+    return;
+  }
+
+  const systime_t now = chVTGetSystemTimeX();
+
+  if (!volume_key_held_) {
+    /* The controller's 100 ms edge detection has not necessarily called OnButtonPress yet;
+       it does the first step. Here only the repeat timing starts. */
+    volume_key_held_ = true;
+    volume_key_direction_ = up ? 1 : -1;
+    volume_key_last_repeat_ = now;
+    volume_key_repeat_ms_ = kVolumeRepeatDelayMs;
+    return;
+  }
+
+  /* Hold one key and tap the other: the repeat follows the key that is still down, not the
+     direction recorded last. The remaining key's own press already stepped once, so this
+     only re-arms the delay. */
+  const bool direction_key_down = (volume_key_direction_ > 0) ? up : down;
+  if (!direction_key_down) {
+    volume_key_direction_ = up ? 1 : -1;
+    volume_key_last_repeat_ = now;
+    volume_key_repeat_ms_ = kVolumeRepeatDelayMs;
+    return;
+  }
+
+  if (TIME_I2MS(now - volume_key_last_repeat_) < volume_key_repeat_ms_) {
+    return;
+  }
+  AdjustVolume(volume_key_direction_, false);
+  volume_key_last_repeat_ = now;
+  volume_key_repeat_ms_ = kVolumeRepeatIntervalMs;
 }
 
 void SaboCoverUIDisplay::OnBootComplete(void* context) {
