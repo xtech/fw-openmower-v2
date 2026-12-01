@@ -1,6 +1,6 @@
 #include "../include/mower_esc_probe.hpp"
 
-#include <drivers/motor/yfr4esc/cobs.h>
+#include <cobs.h>
 #include <drivers/motor/yfr4esc/datatypes.h>
 #include <ulog.h>
 

@@ -4,10 +4,11 @@
 
 #include "YFR4escDriver.h"
 
+#include <cobs.h>
+
 #include <cstdio>
 #include <cstring>
 
-#include "cobs.h"
 #include "crc16_hw.hpp"
 #define LOG_TAG_STR "YFR4esc"
 #include <ulog_rate_limit.hpp>
