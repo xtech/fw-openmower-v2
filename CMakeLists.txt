@@ -199,6 +199,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PUBLIC
         lwjson
         lvgl
         dr_mp3
+        cobs
 )
 
 # The MP3 decoder is large; compile it for size even in debug builds.

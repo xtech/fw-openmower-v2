@@ -103,11 +103,11 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
     if (b == 0x00) {
       // End of COBS packet — decode and dispatch if we have data
       if (rx_len_ > 0) {
-        const size_t decoded_len = cobs_decode(rx_buf_, rx_len_, decode_buf_);
-        if (decoded_len > 0) {
-          HandleMessage(decode_buf_, decoded_len);
+        const cobs_decode_result res = cobs_decode(decode_buf_, sizeof(decode_buf_), rx_buf_, rx_len_);
+        if (res.status == COBS_DECODE_OK) {
+          HandleMessage(decode_buf_, res.out_len);
         } else {
-          ULOG_WARNING("YFCoverUI: COBS decode error (len=%u)", (unsigned)rx_len_);
+          ULOG_WARNING("YFCoverUI: COBS decode error (status %u, len=%u)", (unsigned)res.status, (unsigned)rx_len_);
         }
         rx_len_ = 0;
       }
@@ -220,18 +220,19 @@ void YFCoverUIOMProtocol::SendMessage(const void* msg, size_t size) {
                     sizeof(msg_event_button) <= kMaxMsg && sizeof(msg_event_emergency) <= kMaxMsg &&
                     sizeof(msg_event_rain) <= kMaxMsg && sizeof(msg_event_subscribe) <= kMaxMsg,
                 "msg_set_ll_status must stay the largest OM protocol message");
-  static_assert(kMaxMsg + (kMaxMsg / 254) + 2 <= TX_BUF_SIZE,
+  static_assert(COBS_ENCODE_DST_BUF_LEN_MAX(kMaxMsg) + 1 <= TX_BUF_SIZE,
                 "TX_BUF_SIZE too small for largest protocol message after COBS encoding");
 
-  // COBS worst-case overhead: 1 extra byte per 254 input bytes, rounded up, plus 1 delimiter.
-  if (size + (size / 254) + 2 > TX_BUF_SIZE) {
-    ULOG_WARNING("YFCoverUI: TX frame too large (%u)", (unsigned)size);
+  // One byte of tx_buf_ stays reserved for the packet delimiter; cobs_encode() bounds-checks the
+  // rest of the destination buffer.
+  const cobs_encode_result res = cobs_encode(tx_buf_, sizeof(tx_buf_) - 1, msg, size);
+  if (res.status != COBS_ENCODE_OK) {
+    ULOG_WARNING("YFCoverUI: COBS encode failed (status %u, %u bytes)", (unsigned)res.status, (unsigned)size);
     return;
   }
-  size_t enc_len = cobs_encode(static_cast<const uint8_t*>(msg), size, tx_buf_);
-  tx_buf_[enc_len++] = 0x00;  // COBS packet delimiter
+  tx_buf_[res.out_len] = 0x00;  // COBS packet delimiter
 
-  Send(tx_buf_, enc_len);
+  Send(tx_buf_, res.out_len + 1);
 }
 
 void YFCoverUIOMProtocol::SendVersionRequest() {

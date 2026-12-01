@@ -302,15 +302,13 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   static uint8_t BuildEmergencyBitmask(const YFCoverUIStatus& status);
 
   // ---- CRC ----
-  // The COBS framing itself comes from the shared helper in src/cobs.h.
+  // The COBS framing comes from the COBS library in ext/cobs.
   static uint16_t CalcCRC(const uint8_t* buf, size_t len);
 
   // ---- Buffers (RAM, so they are usable for DMA) ----
-  static constexpr size_t RX_BUF_SIZE = 32;  ///< One encoded frame, delimiter excluded
-  // cobs_decode() (src/cobs.h) does not check the output size, so the decode buffer has to be at
-  // least as large as the largest encoded frame it is fed with.
-  static constexpr size_t DECODE_BUF_SIZE = RX_BUF_SIZE;
-  static constexpr size_t TX_BUF_SIZE = 48;  ///< Largest sent msg is ll_status (38) + COBS
+  static constexpr size_t RX_BUF_SIZE = 32;               ///< One encoded frame, delimiter excluded
+  static constexpr size_t DECODE_BUF_SIZE = RX_BUF_SIZE;  ///< cobs_decode() bounds-checks it
+  static constexpr size_t TX_BUF_SIZE = 48;               ///< Largest sent msg is ll_status (38)
   uint8_t rx_buf_[RX_BUF_SIZE]{};
   size_t rx_len_ = 0;
   uint8_t decode_buf_[DECODE_BUF_SIZE]{};

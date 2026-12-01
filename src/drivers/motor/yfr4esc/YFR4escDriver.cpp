@@ -104,9 +104,9 @@ void YFR4escDriver::ProcessRxBytes(const volatile uint8_t* data, size_t len) {
     uint8_t b = data[i];
     if (b == 0) {  // COBS end marker
       if (cobs_rx_len_ > 0) {
-        size_t dec = cobs_decode(cobs_rx_buffer_, cobs_rx_len_, cobs_decoded_);
-        if (dec >= 3) {
-          ProcessDecodedPacket(cobs_decoded_, dec);
+        const cobs_decode_result res = cobs_decode(cobs_decoded_, sizeof(cobs_decoded_), cobs_rx_buffer_, cobs_rx_len_);
+        if (res.status == COBS_DECODE_OK && res.out_len >= 3) {
+          ProcessDecodedPacket(cobs_decoded_, res.out_len);
         }
         cobs_rx_len_ = 0;
       }
@@ -132,12 +132,14 @@ void YFR4escDriver::SendControl(float duty) {
   cp.crc = yfr4esc_crc::crc16_ccitt_false(payload, sizeof(ControlPacket) - sizeof(cp.crc));
 
   chMtxLock(&mutex_);  // protect shared tx_buffer_ and send
-  size_t len = cobs_encode(reinterpret_cast<const uint8_t*>(&cp), sizeof(cp), tx_buffer_);
-  if (len + 1 > TX_BUFFER_SIZE) {
-    ULOGT_EVERY_MS(WARNING, 1000, "TX control frame too large: len=%u", (unsigned)len);
+  // One byte of tx_buffer_ stays reserved for the COBS end marker, the library bounds-checks the rest.
+  const cobs_encode_result res = cobs_encode(tx_buffer_, TX_BUFFER_SIZE - 1, &cp, sizeof(cp));
+  if (res.status != COBS_ENCODE_OK) {
+    ULOGT_EVERY_MS(WARNING, 1000, "TX control frame too large: status=%u", (unsigned)res.status);
     chMtxUnlock(&mutex_);
     return;
   }
+  size_t len = res.out_len;
   tx_buffer_[len++] = 0;  // COBS end marker
   uartSendFullTimeout(uart_, &len, tx_buffer_, TIME_INFINITE);
   chMtxUnlock(&mutex_);
@@ -156,12 +158,14 @@ void YFR4escDriver::SendSettings() {
   sp.crc = yfr4esc_crc::crc16_ccitt_false(payload, sizeof(SettingsPacket) - sizeof(sp.crc));
 
   chMtxLock(&mutex_);  // protect shared tx_buffer_ and send
-  size_t len = cobs_encode(reinterpret_cast<const uint8_t*>(&sp), sizeof(SettingsPacket), tx_buffer_);
-  if (len + 1 > TX_BUFFER_SIZE) {
-    ULOGT_EVERY_MS(WARNING, 1000, "TX settings frame too large: len=%u", (unsigned)len);
+  // One byte of tx_buffer_ stays reserved for the COBS end marker, the library bounds-checks the rest.
+  const cobs_encode_result res = cobs_encode(tx_buffer_, TX_BUFFER_SIZE - 1, &sp, sizeof(SettingsPacket));
+  if (res.status != COBS_ENCODE_OK) {
+    ULOGT_EVERY_MS(WARNING, 1000, "TX settings frame too large: status=%u", (unsigned)res.status);
     chMtxUnlock(&mutex_);
     return;
   }
+  size_t len = res.out_len;
   tx_buffer_[len++] = 0;  // COBS end marker
   uartSendFullTimeout(uart_, &len, tx_buffer_, TIME_INFINITE);
   chMtxUnlock(&mutex_);
