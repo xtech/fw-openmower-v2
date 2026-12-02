@@ -15,6 +15,7 @@
 
 #include <HighLevelServiceBase.hpp>
 #include <cmath>
+#include <cstdio>
 #include <globals.hpp>
 #include <json_stream.hpp>
 #include <services.hpp>
@@ -92,10 +93,12 @@ void YFCoverUI::Start(UARTDriver* uart) {
   YFCoverUIProtocolBase::TxFn tx = etl::make_delegate<YFCoverUI, &YFCoverUI::SendRaw>(*this);
   YFCoverUIProtocolBase::Events events{
       .button = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButton>(*this),
+      .button_state = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButtonState>(*this),
       .emergency = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelEmergency>(*this),
       .rain = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelRain>(*this),
   };
   om_protocol_.Init(tx, events);
+  oem_protocol_.Init(tx, events);
 
   thread_ = chThdCreateStatic(&wa_, sizeof(wa_), NORMALPRIO - 1, ThreadHelper, this);
 #ifdef USE_SEGGER_SYSTEMVIEW
@@ -162,6 +165,10 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       input.yf_cover_ui.flags |= Input::YF_FLAG_PROTOCOL;
       return true;
     }
+    if (strcmp(jsp->data.str.buff, "debug") == 0) {
+      input.yf_cover_ui.flags |= Input::YF_FLAG_DEBUG;
+      return true;
+    }
     ULOG_ERROR("YFCoverUI: unknown id \"%s\"", jsp->data.str.buff);
     return false;
   }
@@ -192,6 +199,18 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
         return true;
       }
       ULOG_ERROR("YFCoverUI: unknown hall_mux value \"%s\"", jsp->data.str.buff);
+      return false;
+    } else if (input.yf_cover_ui.flags & Input::YF_FLAG_DEBUG) {
+      if (strcmp(jsp->data.str.buff, "on") == 0) {
+        debug_dump_.store(true);
+        ULOG_INFO("YFCoverUI: RX hex dump enabled");
+        return true;
+      }
+      if (strcmp(jsp->data.str.buff, "off") == 0) {
+        debug_dump_.store(false);
+        return true;
+      }
+      ULOG_ERROR("YFCoverUI: unknown debug value \"%s\"", jsp->data.str.buff);
       return false;
     }
     // "value" parsed before "id" — flags not set yet
@@ -233,27 +252,18 @@ void YFCoverUI::ThreadHelper(void* instance) {
 }
 
 void YFCoverUI::UpdateProtocol() {
-  YFCoverUIProtocol wanted = protocol_.load();
-  if (wanted == YFCoverUIProtocol::OEM) {
-    // TODO(oem): the OEM protocol implementation. Until it exists, fall back to auto detection so
-    // an OM panel keeps working and anything else shows up as "not recognised".
-    if (!warned_oem_not_implemented_) {
-      ULOG_WARNING("YFCoverUI: OEM protocol not implemented yet, using auto detection");
-      warned_oem_not_implemented_ = true;
-    }
-    wanted = YFCoverUIProtocol::AUTO;
-  }
+  const YFCoverUIProtocol wanted = protocol_.load();
 
-  // TODO(autodetect): AUTO currently probes with the OM protocol only. The OEM sniffer/parser
-  // joins here and then decides between the two.
-  const YFCoverUIProtocol effective = YFCoverUIProtocol::OM;
-  if (protocol_impl_ != nullptr && protocol_impl_->Type() == effective) {
-    return;  // unchanged
-  }
+  // AUTO currently probes with the OM protocol only; the OEM auto detection joins here once the
+  // OEM protocol is understood well enough to tell the panels apart (TODO(autodetect)).
+  YFCoverUIProtocolBase* wanted_impl = &om_protocol_;
+  if (wanted == YFCoverUIProtocol::OEM) wanted_impl = &oem_protocol_;
 
-  protocol_impl_ = &om_protocol_;
+  if (protocol_impl_ == wanted_impl) return;  // unchanged
+
+  protocol_impl_ = wanted_impl;
   protocol_impl_->Reset();
-  ULOG_INFO("YFCoverUI: using the OpenMower (om) protocol");
+  ULOG_INFO("YFCoverUI: using the %s protocol", (wanted_impl->Type() == YFCoverUIProtocol::OEM) ? "oem" : "om");
 }
 
 void YFCoverUI::ThreadFunc() {
@@ -293,6 +303,18 @@ void YFCoverUI::ThreadFunc() {
     const uint32_t now_ms = TIME_I2MS(chVTGetSystemTimeX());
     protocol_impl_->Tick(status, now_ms);
 
+    // --- Diagnostics: flush the pending RX hex dump line once per second ---
+    if (debug_dump_.load()) {
+      if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
+      if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+        DebugFlush(true);
+        debug_flush_ms_ = now_ms;
+      }
+    } else if (debug_len_ > 0) {
+      debug_len_ = 0;  // switched off: drop the partial line
+      debug_flush_ms_ = 0;
+    }
+
     // --- Panel presence, logged on changes only ---
     const bool open = protocol_impl_->IsOpen();
     if (open != ui_available_.load()) {
@@ -301,7 +323,12 @@ void YFCoverUI::ThreadFunc() {
         if (!ui_present_.load()) {
           ui_present_.store(true);
           presence_determined_.store(true);
-          ULOG_WARNING("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
+          const char* info = protocol_impl_->Info();
+          if (info[0] != '\0') {
+            ULOG_WARNING("yf_cover_ui connected (%s)", info);
+          } else {
+            ULOG_WARNING("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
+          }
         }
       } else {
         ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
@@ -332,10 +359,43 @@ void YFCoverUI::ThreadFunc() {
 void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
   if (len == 0) return;
   rx_bytes_total_ += static_cast<uint32_t>(len);
+  // Each byte is read exactly once here, so dropping the volatile qualifier for the sniff ring and
+  // the protocol parser is fine.
+  const uint8_t* bytes = const_cast<const uint8_t*>(data);
+
+  SniffAppend(bytes, len);
+  if (debug_dump_.load()) DebugAppend(bytes, len);
+
   if (protocol_impl_ == nullptr) return;
-  // Each byte is read exactly once here, so dropping the volatile qualifier for the protocol
-  // parser is fine.
-  protocol_impl_->OnRx(const_cast<const uint8_t*>(data), len);
+  protocol_impl_->OnRx(bytes, len);
+}
+
+void YFCoverUI::SniffAppend(const uint8_t* data, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    sniff_ring_[sniff_pos_] = data[i];
+    sniff_pos_ = (sniff_pos_ + 1U) % SNIFF_RING_SIZE;
+  }
+}
+
+void YFCoverUI::DebugAppend(const uint8_t* data, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    if (debug_len_ >= DEBUG_LINE_BYTES) DebugFlush(true);
+    debug_buf_[debug_len_++] = data[i];
+  }
+}
+
+void YFCoverUI::DebugFlush(const bool force) {
+  if (debug_len_ == 0) return;
+  if (!force && debug_len_ < DEBUG_LINE_BYTES) return;  // keep collecting
+
+  char line[DEBUG_LINE_BYTES * 3 + 1];
+  size_t pos = 0;
+  for (size_t i = 0; i < debug_len_ && (pos + 3U) < sizeof(line); i++) {
+    pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", debug_buf_[i]));
+  }
+  line[pos] = '\0';
+  ULOG_INFO("YFUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
+  debug_len_ = 0;
 }
 
 void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {
@@ -393,6 +453,25 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const uint8_t press_durat
   }
 }
 
+void YFCoverUI::OnPanelButtonState(const uint8_t button_id, const bool pressed) {
+  ULOG_DEBUG("YFCoverUI: button %u %s", button_id, pressed ? "pressed" : "released");
+
+  // Volume keys of the graphical panels step the low-level master volume on the press edge.
+  if (pressed && (button_id == BUTTON_VOLUME_UP || button_id == BUTTON_VOLUME_DOWN) && robot != nullptr &&
+      robot->HasSound()) {
+    AdjustVolume((button_id == BUTTON_VOLUME_UP) ? 1 : -1);
+  }
+
+  // Level based panels report press and release, so the input service measures the press duration
+  // itself (short/long press handling stays in the InputService).
+  for (auto& input : Inputs()) {
+    if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel) &&
+        YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == button_id) {
+      input.Update(pressed);
+    }
+  }
+}
+
 void YFCoverUI::OnPanelEmergency(const uint8_t state) {
   emergency_state_.store(state);
   UpdateEmergencyInputs();
@@ -405,7 +484,7 @@ void YFCoverUI::OnPanelRain(const bool raining) {
 void YFCoverUI::UpdateEmergencyInputs() {
   const uint8_t state = emergency_state_.load();
   for (auto& input : Inputs()) {
-    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_PROTOCOL)) {
+    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_PROTOCOL | Input::YF_FLAG_DEBUG)) {
       continue;  // skip setup-only entries
     }
     const uint8_t ch = input.yf_cover_ui.channel;

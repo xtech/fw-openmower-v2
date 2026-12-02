@@ -81,8 +81,12 @@ class YFCoverUIProtocolBase {
   using TxFn = etl::delegate<void(const uint8_t* data, size_t len)>;
 
   /** @brief Panel events, handled by the driver (input injection). */
+  // TODO: AH20261202 Two button delegates for the same thing?
   struct Events {
+    /** A protocol reported a pressed button as an event with its hold count (OM protocol). */
     etl::delegate<void(uint8_t button_id, uint8_t press_duration)> button;
+    /** A protocol reported a button level change (OEM protocol, panel sends states). */
+    etl::delegate<void(uint8_t button_id, bool pressed)> button_state;
     etl::delegate<void(uint8_t emergency_state)> emergency;
     etl::delegate<void(bool raining)> rain;
   };
@@ -123,6 +127,16 @@ class YFCoverUIProtocolBase {
   /** @return panel firmware version, 0 while unknown. */
   uint16_t Version() const {
     return version_;
+  }
+
+  /**
+   * @return human readable panel identity, or "" while unknown.
+   *
+   * The OM protocol only knows a version number, the OEM panels report a model/version string
+   * during the handshake ("RM EC4_V1.00_2020(200930)"), which identifies the panel type.
+   */
+  virtual const char* Info() const {
+    return "";
   }
 
  protected:

@@ -25,6 +25,7 @@ struct Input {
     YF_FLAG_NONE = 0,             ///< Default emergency/button input channel
     YF_FLAG_HALL_MUX = (1 << 0),  ///< Hall MUX setup entry
     YF_FLAG_PROTOCOL = (1 << 1),  ///< Protocol selection entry
+    YF_FLAG_DEBUG = (1 << 2),     ///< Debug/sniff switch entry
   };
 
   union {

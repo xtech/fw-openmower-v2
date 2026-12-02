@@ -36,6 +36,7 @@
 #include <drivers/input/input_driver.hpp>
 
 #include "yf_cover_ui_protocol.hpp"
+#include "yf_cover_ui_protocol_oem.hpp"
 #include "yf_cover_ui_protocol_om.hpp"
 
 namespace xbot::driver::ui {
@@ -164,10 +165,25 @@ class YFCoverUI : public InputDriver {
   size_t rx_seen_len_ = 0;       ///< how many bytes of dma_rx_buffer_ the thread has already consumed
   uint32_t rx_bytes_total_ = 0;  ///< received byte counter, for the "no panel recognised" log
 
+  // ---- Diagnostics / reverse engineering ----
+  // The received bytes are always mirrored into a small ring, so the traffic of an unknown panel
+  // can be read out through a debugger (no breakpoint storm needed). 8 KiB is about a minute at
+  // the rate a CoverUI talks, enough to correlate a button press with what appears on the wire.
+  // The "debug" input config switch additionally dumps it to the log.
+  static constexpr size_t SNIFF_RING_SIZE = 8192;
+  uint8_t sniff_ring_[SNIFF_RING_SIZE]{};
+  size_t sniff_pos_ = 0;  ///< next write index into sniff_ring_
+  etl::atomic<bool> debug_dump_{false};
+  static constexpr size_t DEBUG_LINE_BYTES = 32;  ///< bytes per log line
+  static constexpr uint32_t DEBUG_FLUSH_MS = 1000;
+  uint8_t debug_buf_[DEBUG_LINE_BYTES]{};
+  size_t debug_len_ = 0;
+  uint32_t debug_flush_ms_ = 0;  ///< 0 = dump not active
+
   // Protocol implementations, statically instantiated (no heap) and wired up in Start().
   YFCoverUIOMProtocol om_protocol_{};
+  YFCoverUIOEMProtocol oem_protocol_{};
   YFCoverUIProtocolBase* protocol_impl_ = nullptr;  ///< active implementation (comms thread only)
-  bool warned_oem_not_implemented_ = false;         ///< log the OEM stub once
 
   // Thread
   THD_WORKING_AREA(wa_, 2048);
@@ -186,8 +202,22 @@ class YFCoverUI : public InputDriver {
   /** @brief UART sink the protocol implementations send their frames to. */
   void SendRaw(const uint8_t* data, size_t len);
 
+  // ---- Diagnostics / reverse engineering ----
+  /**
+   * @brief Append received bytes to the log dump line (only when the debug switch is on).
+   *
+   * Flushed when the line is full (see DebugFlush()) so the remote log stays readable.
+   */
+  void DebugAppend(const uint8_t* data, size_t len);
+  /** @brief Log the pending dump line; @p force also flushes a partially filled one. */
+  void DebugFlush(bool force);
+
+  /** @brief Copy received bytes into the sniff ring (always on, tiny). */
+  void SniffAppend(const uint8_t* data, size_t len);
+
   // ---- Protocol events ----
   void OnPanelButton(uint8_t button_id, uint8_t press_duration);
+  void OnPanelButtonState(uint8_t button_id, bool pressed);
   void OnPanelEmergency(uint8_t state);
   void OnPanelRain(bool raining);
 
