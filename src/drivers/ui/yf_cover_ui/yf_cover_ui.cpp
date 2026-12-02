@@ -16,9 +16,12 @@
 #include <HighLevelServiceBase.hpp>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <globals.hpp>
 #include <json_stream.hpp>
 #include <services.hpp>
+#include <ulog_rate_limit.hpp>
 
 namespace xbot::driver::ui {
 
@@ -40,6 +43,35 @@ static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
 // Events signaled from the UART ISRs to the comms thread.
 static constexpr eventmask_t EVT_RX_DMA_WRAP = (1U << 0);    ///< DMA receive buffer full / wrapped
 static constexpr eventmask_t EVT_RX_CHAR_MATCH = (1U << 1);  ///< 0x00 COBS delimiter received
+
+// Debug output selection: the names accepted by the "debug" input config entry, see Debug.
+struct DebugBitName {
+  const char* name;
+  Debug bit;
+};
+static constexpr DebugBitName DEBUG_BITS[] = {
+    {"rawrx", Debug::RawRx},         {"rawtx", Debug::RawTx},
+    {"unknown", Debug::Unknown},     {"frames", Debug::Frames},
+    {"ping", Debug::Ping},           {"linkstep1", Debug::LinkStep1},
+    {"linkstep2", Debug::LinkStep2}, {"panelconfig", Debug::PanelConfig},
+    {"version", Debug::Version},     {"lostlink", Debug::LostLink},
+    {"keyevents", Debug::KeyEvents}, {"keystates", Debug::KeyStates},
+    {"leds", Debug::Leds},           {"status", Debug::Status},
+    {"paneltick", Debug::PanelTick},
+};
+static constexpr uint16_t DEBUG_ALL = 0x7FFF;  ///< all defined bits
+
+/** @brief Case insensitive comparison of a name against a (not terminated) config token. */
+static bool DebugNameMatches(const char* token, size_t len, const char* name) {
+  size_t i = 0;
+  for (; i < len; i++) {
+    if (name[i] == '\0') return false;
+    char a = token[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (a != name[i]) return false;
+  }
+  return name[i] == '\0';
+}
 
 // ============================================================================
 // Public
@@ -98,6 +130,8 @@ void YFCoverUI::Start(UARTDriver* uart) {
   };
   om_protocol_.Init(tx, events);
   oem_protocol_.Init(tx, events);
+  om_protocol_.SetDebugMask(&debug_mask_);
+  oem_protocol_.SetDebugMask(&debug_mask_);
 
   thread_ = chThdCreateStatic(&wa_, sizeof(wa_), NORMALPRIO - 1, ThreadHelper, this);
 #ifdef USE_SEGGER_SYSTEMVIEW
@@ -200,17 +234,14 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       ULOG_ERROR("YFCoverUI: unknown hall_mux value \"%s\"", jsp->data.str.buff);
       return false;
     } else if (input.yf_cover_ui.flags & Input::YF_FLAG_DEBUG) {
-      if (strcmp(jsp->data.str.buff, "on") == 0) {
-        debug_dump_.store(true);
-        ULOG_INFO("YFCoverUI: RX hex dump enabled");
-        return true;
+      uint16_t mask = 0;
+      if (!ParseDebugMask(jsp->data.str.buff, mask)) {
+        ULOG_ERROR("YFCoverUI: unknown debug value \"%s\"", jsp->data.str.buff);
+        return false;
       }
-      if (strcmp(jsp->data.str.buff, "off") == 0) {
-        debug_dump_.store(false);
-        return true;
-      }
-      ULOG_ERROR("YFCoverUI: unknown debug value \"%s\"", jsp->data.str.buff);
-      return false;
+      debug_mask_.store(mask);
+      ULOG_INFO("YFCoverUI: debug mask 0x%04X", (unsigned)mask);
+      return true;
     }
     // "value" parsed before "id" — flags not set yet
     ULOG_ERROR("YFCoverUI: id not set before value");
@@ -266,10 +297,9 @@ void YFCoverUI::UpdateProtocol() {
 }
 
 void YFCoverUI::ThreadFunc() {
-  // Boot presence probe: if no response arrives within PRESENCE_PROBE_MS, declare the panel
-  // "not found" once and repeat that every UNIDENTIFIED_LOG_MS (a panel we cannot talk to yet).
+  // Boot presence probe: if no response arrives within PRESENCE_PROBE_MS, report "no panel" and
+  // repeat that every UNIDENTIFIED_LOG_MS (a panel we cannot talk to yet).
   const systime_t probe_start = chVTGetSystemTimeX();
-  uint32_t unidentified_log_ms = 0;
 
   while (true) {
     UpdateProtocol();
@@ -303,7 +333,7 @@ void YFCoverUI::ThreadFunc() {
     protocol_impl_->Tick(status, now_ms);
 
     // --- Diagnostics: flush the pending RX hex dump line once per second ---
-    if (debug_dump_.load()) {
+    if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
       if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
       if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
         DebugFlush(true);
@@ -319,15 +349,14 @@ void YFCoverUI::ThreadFunc() {
     if (open != ui_available_.load()) {
       ui_available_.store(open);
       if (open) {
-        if (!ui_present_.load()) {
-          ui_present_.store(true);
-          presence_determined_.store(true);
-          const char* info = protocol_impl_->Info();
-          if (info[0] != '\0') {
-            ULOG_WARNING("yf_cover_ui connected (%s)", info);
-          } else {
-            ULOG_WARNING("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
-          }
+        ui_present_.store(true);
+        // One line per link - it carries the panel identity, so the protocols keep their own frame
+        // logging behind the debug mask.
+        const char* info = protocol_impl_->Info();
+        if (info[0] != '\0') {
+          ULOG_INFO("yf_cover_ui connected (%s)", info);
+        } else {
+          ULOG_INFO("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
         }
       } else {
         ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
@@ -336,17 +365,10 @@ void YFCoverUI::ThreadFunc() {
       }
     }
 
-    // --- Nothing recognised: tell the user once, then every UNIDENTIFIED_LOG_MS ---
+    // --- Nothing recognised: one message right after the probe, then every UNIDENTIFIED_LOG_MS ---
     if (!ui_present_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(PRESENCE_PROBE_MS)) {
-      if (!presence_determined_.load()) {
-        ULOG_WARNING("yf_cover_ui not found");
-        presence_determined_.store(true);
-        unidentified_log_ms = now_ms;
-      } else if (static_cast<uint32_t>(now_ms - unidentified_log_ms) >= UNIDENTIFIED_LOG_MS) {
-        ULOG_WARNING("YFCoverUI: still no panel recognised (%lu bytes received, protocol %u)",
-                     (unsigned long)rx_bytes_total_, static_cast<unsigned>(protocol_.load()));
-        unidentified_log_ms = now_ms;
-      }
+      ULOG_EVERY_MS(WARNING, UNIDENTIFIED_LOG_MS, "YFCoverUI: no panel recognised (%lu bytes received, protocol %u)",
+                    (unsigned long)rx_bytes_total_, static_cast<unsigned>(protocol_.load()));
     }
   }
 }
@@ -358,22 +380,14 @@ void YFCoverUI::ThreadFunc() {
 void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
   if (len == 0) return;
   rx_bytes_total_ += static_cast<uint32_t>(len);
-  // Each byte is read exactly once here, so dropping the volatile qualifier for the sniff ring and
-  // the protocol parser is fine.
+  // Each byte is read exactly once here, so dropping the volatile qualifier for the protocol
+  // parser is fine.
   const uint8_t* bytes = const_cast<const uint8_t*>(data);
 
-  SniffAppend(bytes, len);
-  if (debug_dump_.load()) DebugAppend(bytes, len);
+  if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) DebugAppend(bytes, len);
 
   if (protocol_impl_ == nullptr) return;
   protocol_impl_->OnRx(bytes, len);
-}
-
-void YFCoverUI::SniffAppend(const uint8_t* data, size_t len) {
-  for (size_t i = 0; i < len; i++) {
-    sniff_ring_[sniff_pos_] = data[i];
-    sniff_pos_ = (sniff_pos_ + 1U) % SNIFF_RING_SIZE;
-  }
 }
 
 void YFCoverUI::DebugAppend(const uint8_t* data, size_t len) {
@@ -395,6 +409,55 @@ void YFCoverUI::DebugFlush(const bool force) {
   line[pos] = '\0';
   ULOG_INFO("YFUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
   debug_len_ = 0;
+}
+
+bool YFCoverUI::ParseDebugMask(const char* text, uint16_t& mask) {
+  mask = 0;
+  if (text == nullptr || text[0] == '\0') return false;
+
+  const size_t length = strlen(text);
+  if (DebugNameMatches(text, length, "off") || strcmp(text, "0") == 0) return true;  // = silent
+  if (DebugNameMatches(text, length, "all") || DebugNameMatches(text, length, "on")) {
+    mask = DEBUG_ALL;
+    return true;
+  }
+
+  // A plain number (decimal or 0x...) is taken as the mask itself.
+  if (text[0] >= '0' && text[0] <= '9') {
+    char* end = nullptr;
+    const unsigned long value = strtoul(text, &end, 0);
+    if (end != nullptr && *end == '\0') {
+      mask = static_cast<uint16_t>(value & DEBUG_ALL);
+      return true;
+    }
+  }
+
+  // Otherwise a comma separated list of names, e.g. "ping,version,rawrx".
+  const char* token = text;
+  while (*token != '\0') {
+    const char* comma = strchr(token, ',');
+    size_t len = (comma != nullptr) ? static_cast<size_t>(comma - token) : strlen(token);
+    while (len > 0 && *token == ' ') {  // trim
+      token++;
+      len--;
+    }
+    while (len > 0 && token[len - 1] == ' ') len--;
+
+    if (len > 0) {
+      bool found = false;
+      for (const DebugBitName& entry : DEBUG_BITS) {
+        if (DebugNameMatches(token, len, entry.name)) {
+          mask |= static_cast<uint16_t>(entry.bit);
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    if (comma == nullptr) break;
+    token = comma + 1;
+  }
+  return mask != 0;
 }
 
 void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {

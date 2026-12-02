@@ -34,6 +34,7 @@
 #ifndef YF_COVER_UI_PROTOCOL_HPP
 #define YF_COVER_UI_PROTOCOL_HPP
 
+#include <etl/atomic.h>
 #include <etl/delegate.h>
 
 #include <cstddef>
@@ -47,6 +48,32 @@ enum class YFCoverUIProtocol : uint8_t {
   AUTO = 0,  ///< Detect the panel's protocol (default)
   OM = 1,    ///< OpenMower COBS based protocol (stock/modded panels with OM firmware)
   OEM = 2,   ///< YardForce OEM protocol (not implemented yet)
+};
+
+/**
+ * @brief Selects what the protocols write to the log (bitmask, 0 = silent, the default).
+ *
+ * The bits are OR-able and set through the "debug" input config entry ("off", "all", a number or a
+ * comma separated list of the names below). There is one bit per frame type, so the handshake
+ * traffic can be watched while connecting a panel and switched off once the link is up.
+ */
+enum class Debug : uint16_t {
+  None = 0,
+  RawRx = 1 << 0,        ///< hex dump of the received byte stream
+  RawTx = 1 << 1,        ///< hex dump of the transmitted byte stream
+  Unknown = 1 << 2,      ///< frames with a valid framing but an id we do not know
+  Frames = 1 << 3,       ///< every recognised frame, whatever its type
+  Ping = 1 << 4,         ///< OEM: panel asks whether a mainboard is there
+  LinkStep1 = 1 << 5,    ///< OEM handshake: payload-less link step
+  LinkStep2 = 1 << 6,    ///< OEM handshake: second payload-less link step
+  PanelConfig = 1 << 7,  ///< OEM handshake: configuration bytes
+  Version = 1 << 8,      ///< OEM handshake: model/firmware string
+  LostLink = 1 << 9,     ///< OEM: panel complains that the mainboard went silent
+  KeyEvents = 1 << 10,   ///< OEM: key events pushed by the panel
+  KeyStates = 1 << 11,   ///< OEM: key states we poll
+  Leds = 1 << 12,        ///< OEM: LED frame
+  Status = 1 << 13,      ///< OEM: status frame
+  PanelTick = 1 << 14,   ///< OEM: panel keepalive
 };
 
 /**
@@ -144,12 +171,32 @@ class YFCoverUIProtocolBase {
     return "";
   }
 
+  /**
+   * @brief Point the implementation at the debug mask owned by the driver.
+   *
+   * The driver parses the "debug" input config entry into that mask and both implementations read
+   * it from there, so switching an output on or off needs no restart.
+   */
+  void SetDebugMask(const etl::atomic<uint16_t>* mask) {
+    debug_mask_ = mask;
+  }
+
  protected:
   /**
    * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ms".
    */
   static bool ElapsedMs(const uint32_t now_ms, const uint32_t since_ms, const uint32_t interval_ms) {
     return static_cast<uint32_t>(now_ms - since_ms) >= interval_ms;
+  }
+
+  /** @return true if any of the given Debug bits is selected (see SetDebugMask()). */
+  [[nodiscard]] bool DebugEnabled(const uint16_t bits) const {
+    return (debug_mask_ != nullptr) && ((debug_mask_->load() & bits) != 0);
+  }
+
+  /** @return true if any of the given Debug bits is selected. */
+  [[nodiscard]] bool DebugEnabled(const Debug bit) const {
+    return DebugEnabled(static_cast<uint16_t>(bit));
   }
 
   /** @brief Hand bytes to the driver's UART sink. */
@@ -159,8 +206,9 @@ class YFCoverUIProtocolBase {
 
   TxFn tx_{};
   Events events_{};
-  bool open_ = false;     ///< panel answers
-  uint16_t version_ = 0;  ///< panel firmware version
+  const etl::atomic<uint16_t>* debug_mask_ = nullptr;  ///< owned by the driver (see SetDebugMask)
+  bool open_ = false;                                  ///< panel answers
+  uint16_t version_ = 0;                               ///< panel firmware version
 };
 
 }  // namespace xbot::driver::ui

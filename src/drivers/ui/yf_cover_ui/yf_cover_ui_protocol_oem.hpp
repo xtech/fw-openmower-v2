@@ -171,39 +171,20 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   /** @brief Answer a handshake frame if it matches the next table entry. */
   void TryHandshakeReply(const uint8_t* frame, size_t len);
   /** @brief Log a frame as "<dir> len=<n> <hex>", payload limited to keep the log readable. */
-  static void LogFrame(const char* direction, const uint8_t* data, size_t len);
+  void LogFrame(const char* direction, const uint8_t* data, size_t len) const;
+  /** @brief Remember an unknown frame so Tick() can report it (rate limited). */
+  void RememberUnknownFrame(const uint8_t* frame, size_t len);
   /** @brief Store the model/version string of a FF FB frame. */
   void StoreInfo(const uint8_t* payload, size_t len);
   /** @brief Send one LED frame with the given 18 LED codes. */
   void SendLedFrame(const uint8_t* codes);
   /** @brief Fill led_codes_ from the mower state (LED positions see the .cpp). */
   void BuildLedCodes(const YFCoverUIStatus& status);
-  /** @brief Report button level changes from a 50 62 frame. */
-  void DecodeButtons(const uint8_t* states, size_t len);
-
-  /// One recorded button change, so a press can be read out with a debugger at any later time.
-  struct ButtonEvent {
-    uint16_t seq;   ///< sequence number of the button frame it was seen in
-    uint8_t pos;    ///< position in the button frame
-    uint8_t value;  ///< raw byte the panel reported (0x00 = released)
-  };
-  static constexpr size_t BUTTON_HISTORY = 64;
-  void RecordButtonEvent(uint16_t seq, uint8_t pos, uint8_t value);
-
-  /// Census of the received frame types: how often, and the last payload seen.
-  struct FrameStat {
-    uint8_t type;         ///< payload[0]
-    uint8_t sub;          ///< payload[1]
-    uint8_t len;          ///< frame length field
-    uint8_t payload[16];  ///< last payload bytes seen for this frame type
-    uint32_t count;       ///< how often this frame type was received
-  };
-  static constexpr size_t FRAME_STAT_SLOTS = 16;
-  void UpdateFrameStats(const uint8_t* frame, size_t len);
+  /** @brief Report button level changes from a key frame (events or polled states). */
+  void DecodeButtons(const uint8_t* states, size_t len, bool from_events);
 
   uint8_t rx_buf_[MAX_FRAME_SIZE]{};  ///< reassembly buffer (one frame)
   size_t rx_len_ = 0;
-  uint32_t rx_bytes_ = 0;                           ///< received byte counter (correlates a frame with the sniff ring)
   uint8_t tx_frame_[MAX_FRAME_SIZE]{};              ///< TX scratch (RAM, so it is usable for DMA)
   uint8_t led_codes_[18]{};                         ///< LED codes of the current LED frame
   size_t walk_position_ = static_cast<size_t>(-1);  ///< TODO(RE) LED position walk step
@@ -215,15 +196,18 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   bool cycle_started_ = false;  ///< cyclic mainboard frames started
   uint32_t last_cycle_ms_ = 0;
   uint16_t cycle_count_ = 0;
-  uint8_t last_led_code_ = 0xFF;                  ///< for logging a changed LED frame only
-  bool last_buttons_[13]{};                       ///< last button levels, to report changes only
-  ButtonEvent button_history_[BUTTON_HISTORY]{};  ///< ring of the last button changes
-  uint8_t button_history_pos_ = 0;                ///< next write index in button_history_
-  uint16_t button_frame_seq_ = 0;                 ///< increments per received button frame
-  // Press counter per button position: a press can be read out long after it happened.
-  uint16_t button_press_count_[13]{};
-  FrameStat frame_stats_[FRAME_STAT_SLOTS]{};  ///< census of the received frame types
-  uint8_t frame_stat_count_ = 0;
+  uint8_t last_led_code_ = 0xFF;  ///< for logging a changed LED frame only
+  bool last_buttons_[13]{};       ///< last button levels, to report changes only
+
+  // Last frame with a valid framing but an unknown id: keeps a few head bytes so Tick() can report
+  // what an unsupported panel sends (the 10 s "not found" message of the driver then has content).
+  static constexpr size_t UNKNOWN_HEAD_BYTES = 8;
+  static constexpr uint32_t UNKNOWN_LOG_MS = 10000;
+  uint8_t unknown_head_[UNKNOWN_HEAD_BYTES]{};
+  uint8_t unknown_head_len_ = 0;
+  bool unknown_pending_ = false;
+  uint32_t last_unknown_log_ms_ = 0;
+
   char info_[32]{};  ///< model/version string from the handshake
 };
 

@@ -97,6 +97,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         src/id_eeprom.c
         src/boot_service_discovery.cpp
         src/json_stream.cpp
+        src/ulog_rate_limit.cpp
         src/services.cpp
         src/status_led.c
         src/drivers/adc/adc1.cpp

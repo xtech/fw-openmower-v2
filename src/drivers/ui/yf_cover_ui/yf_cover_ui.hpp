@@ -145,15 +145,11 @@ class YFCoverUI : public InputDriver {
   etl::atomic<bool> ui_present_{false};      ///< latched: true once the panel has responded at least once
   etl::atomic<uint8_t> emergency_state_{0};  ///< Last emergency bitmask reported by the panel
   etl::atomic<bool> rain_detected_{false};
-  // Written by the comms thread, read by the input-service thread in OnInputConfigValue() -> atomic.
-  etl::atomic<bool> presence_determined_{false};  ///< presence verdict has been reached and logged
-
   // Comms loop period. The protocols do their timing on top of this; a faster loop stays a
   // one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
   static constexpr uint32_t PRESENCE_PROBE_MS = 3000;     ///< Wait for a first response at boot
   static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Repeat interval for "no panel" log
-
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
   // thread. Sized to hold two full encoded frames so a wrap never overruns an in-flight frame.
@@ -165,15 +161,10 @@ class YFCoverUI : public InputDriver {
   size_t rx_seen_len_ = 0;       ///< how many bytes of dma_rx_buffer_ the thread has already consumed
   uint32_t rx_bytes_total_ = 0;  ///< received byte counter, for the "no panel recognised" log
 
-  // ---- Diagnostics / reverse engineering ----
-  // The received bytes are always mirrored into a small ring, so the traffic of an unknown panel
-  // can be read out through a debugger (no breakpoint storm needed). 8 KiB is about a minute at
-  // the rate a CoverUI talks, enough to correlate a button press with what appears on the wire.
-  // The "debug" input config switch additionally dumps it to the log.
-  static constexpr size_t SNIFF_RING_SIZE = 8192;
-  uint8_t sniff_ring_[SNIFF_RING_SIZE]{};
-  size_t sniff_pos_ = 0;  ///< next write index into sniff_ring_
-  etl::atomic<bool> debug_dump_{false};
+  // ---- Diagnostics ----
+  // Debug output is selected per frame type through the "debug" input config entry (see Debug in
+  // yf_cover_ui_protocol.hpp); the mask is 0 by default, so nothing is logged.
+  etl::atomic<uint16_t> debug_mask_{0};
   static constexpr size_t DEBUG_LINE_BYTES = 32;  ///< bytes per log line
   static constexpr uint32_t DEBUG_FLUSH_MS = 1000;
   uint8_t debug_buf_[DEBUG_LINE_BYTES]{};
@@ -202,18 +193,22 @@ class YFCoverUI : public InputDriver {
   /** @brief UART sink the protocol implementations send their frames to. */
   void SendRaw(const uint8_t* data, size_t len);
 
-  // ---- Diagnostics / reverse engineering ----
+  // ---- Diagnostics ----
   /**
-   * @brief Append received bytes to the log dump line (only when the debug switch is on).
+   * @brief Append received bytes to the log dump line (only with Debug::RawRx selected).
    *
    * Flushed when the line is full (see DebugFlush()) so the remote log stays readable.
    */
   void DebugAppend(const uint8_t* data, size_t len);
   /** @brief Log the pending dump line; @p force also flushes a partially filled one. */
   void DebugFlush(bool force);
-
-  /** @brief Copy received bytes into the sniff ring (always on, tiny). */
-  void SniffAppend(const uint8_t* data, size_t len);
+  /**
+   * @brief Parse a "debug" config value into a Debug mask.
+   *
+   * Accepts "off"/"0", "all"/"on", a number (decimal or 0x...) or a comma separated list of the
+   * bit names (e.g. "ping,version,rawrx"), see Debug in yf_cover_ui_protocol.hpp.
+   */
+  static bool ParseDebugMask(const char* text, uint16_t& mask);
 
   // ---- Protocol events ----
   void OnPanelButton(uint8_t button_id, bool pressed, uint8_t press_duration);

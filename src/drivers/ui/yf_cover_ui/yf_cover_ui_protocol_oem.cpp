@@ -66,6 +66,24 @@ constexpr FrameId GetFrameId(const uint8_t* payload) {
   return static_cast<FrameId>(static_cast<uint16_t>((payload[0] << 8) | payload[1]));
 }
 
+/// @return the Debug bit of a frame id, 0 if it has no own bit.
+constexpr uint16_t DebugBitForFrame(const FrameId id) {
+  switch (id) {
+    case FrameId::Ping: return static_cast<uint16_t>(Debug::Ping);
+    case FrameId::LinkStep1: return static_cast<uint16_t>(Debug::LinkStep1);
+    case FrameId::LinkStep2: return static_cast<uint16_t>(Debug::LinkStep2);
+    case FrameId::PanelConfig: return static_cast<uint16_t>(Debug::PanelConfig);
+    case FrameId::Version: return static_cast<uint16_t>(Debug::Version);
+    case FrameId::LostLink: return static_cast<uint16_t>(Debug::LostLink);
+    case FrameId::KeyEvents: return static_cast<uint16_t>(Debug::KeyEvents);
+    case FrameId::KeyStates: return static_cast<uint16_t>(Debug::KeyStates);
+    case FrameId::Leds: return static_cast<uint16_t>(Debug::Leds);
+    case FrameId::Status: return static_cast<uint16_t>(Debug::Status);
+    case FrameId::PanelTick: return static_cast<uint16_t>(Debug::PanelTick);
+    default: return 0;
+  }
+}
+
 constexpr uint8_t kPing[] = {0x55, 0xAA, 0x03, 0x40, 0x01, 0x00, 0x43};
 constexpr uint8_t kVersionHeader[] = {0x55, 0xAA, 0x1B, 0xFF, 0xFB};
 constexpr uint8_t kExpectLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
@@ -195,20 +213,33 @@ void YFCoverUIOEMProtocol::Reset() {
   open_ = false;
   info_[0] = '\0';
   for (bool& pressed : last_buttons_) pressed = false;
-  for (uint16_t& count : button_press_count_) count = 0;
-  button_history_pos_ = 0;
-  button_frame_seq_ = 0;
-  frame_stat_count_ = 0;
-  for (FrameStat& stat : frame_stats_) stat = FrameStat{};
   cycle_started_ = false;
   last_cycle_ms_ = 0;
   cycle_count_ = 0;
   last_led_code_ = 0xFF;
   walk_position_ = static_cast<size_t>(-1);
   walk_start_ms_ = 0;
+  unknown_head_len_ = 0;
+  unknown_pending_ = false;
+  last_unknown_log_ms_ = 0;
 }
 
 void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) {
+  // --- Report frames of a panel we do not understand (rate limited) -------------------------
+  // A panel that speaks a different dialect still frames with 55 AA, so the parser hands us its
+  // frames; they end up here as "unknown id". Reporting the head bytes helps to identify it.
+  if (unknown_pending_ && ElapsedMs(now_ms, last_unknown_log_ms_, UNKNOWN_LOG_MS)) {
+    unknown_pending_ = false;
+    last_unknown_log_ms_ = now_ms;
+    char line[UNKNOWN_HEAD_BYTES * 3 + 1];
+    size_t pos = 0;
+    for (size_t i = 0; i < unknown_head_len_ && (pos + 3U) < sizeof(line); i++) {
+      pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", unknown_head_[i]));
+    }
+    line[pos] = '\0';
+    ULOG_WARNING("YFUI OEM: unknown panel frame: %s", line);
+  }
+
   if (frame_pending_) {
     frame_pending_ = false;
     last_frame_ms_ = now_ms;
@@ -334,7 +365,9 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
   for (size_t i = 0; i < LED_COUNT; i++) content ^= codes[i];
   if (content != last_led_code_) {
     last_led_code_ = content;
-    LogFrame("TX", tx_frame_, len);
+    if (DebugEnabled(Debug::Leds) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
+      LogFrame("TX", tx_frame_, len);
+    }
   }
   Send(tx_frame_, len);
 }
@@ -344,7 +377,6 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
 // ============================================================================
 
 void YFCoverUIOEMProtocol::OnRx(const uint8_t* data, size_t len) {
-  rx_bytes_ += static_cast<uint32_t>(len);
   for (size_t i = 0; i < len; i++) {
     if (rx_len_ >= sizeof(rx_buf_)) {
       ULOG_WARNING("YFUI OEM: RX buffer overflow, dropping one byte");
@@ -383,7 +415,6 @@ void YFCoverUIOEMProtocol::ParseBuffered() {
       continue;
     }
 
-    LogFrame("RX", rx_buf_, frame_len);
     HandleFrame(rx_buf_, frame_len);
 
     // Consume the frame, keep whatever arrived behind it.
@@ -409,7 +440,7 @@ uint8_t YFCoverUIOEMProtocol::Checksum(const uint8_t* data, size_t len) {
   return static_cast<uint8_t>(sum & 0xFFU);
 }
 
-void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, size_t len) {
+void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, size_t len) const {
   char line[64 * 3 + 1];
   size_t pos = 0;
   for (size_t i = 0; i < len && (pos + 3U) < sizeof(line); i++) {
@@ -421,108 +452,85 @@ void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, 
 
 void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   frame_pending_ = true;
-  UpdateFrameStats(frame, len);
 
   const uint8_t* payload = frame + 3;
   const size_t payload_len = len - 4U;
+  if (payload_len < 2) {
+    if (!handshake_done_) TryHandshakeReply(frame, len);
+    return;
+  }
 
-  if (payload_len >= 2) {
-    switch (GetFrameId(payload)) {
-      // The panel reports its model / firmware string while handshaking.
-      case FrameId::Version: StoreInfo(payload + 2, payload_len - 2); break;
+  const FrameId id = GetFrameId(payload);
+  const uint16_t bit = DebugBitForFrame(id);
+  if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawRx)) {
+    LogFrame("RX", frame, len);
+  }
 
-      // "the link is gone": the panel's complaint while we are silent.
-      case FrameId::LostLink:
-        ULOG_INFO("YFUI OEM: panel reports a lost link at rx=%lu", (unsigned long)rx_bytes_);
-        break;
+  switch (id) {
+    // Handshake frames are answered by TryHandshakeReply() below - they are no "unknown" frames.
+    case FrameId::Ping:
+    case FrameId::LinkStep1:
+    case FrameId::LinkStep2:
+    case FrameId::PanelConfig: break;
 
-      // Key frames mean the panel has finished its handshake (now or in an earlier attempt).
-      // KeyEvents carries the panel's key events, KeyStates the live states (see kButtonRequest).
-      case FrameId::KeyEvents:
-      case FrameId::KeyStates:
-        if (!handshake_done_) {
-          handshake_done_ = true;
-          open_ = true;
-          ULOG_INFO("YFUI OEM: handshake already done (key frame received)");
-        }
-        DecodeButtons(payload + 2, payload_len - 2);
-        return;
+    // The panel reports its model / firmware string while handshaking.
+    case FrameId::Version: StoreInfo(payload + 2, payload_len - 2); break;
 
-      default: break;
-    }
+    // "the link is gone": the panel's complaint while we are silent.
+    case FrameId::LostLink:
+      if (DebugEnabled(Debug::LostLink) || DebugEnabled(Debug::Frames)) {
+        ULOG_INFO("YFUI OEM: panel reports a lost link");
+      }
+      break;
+
+    // Key frames mean the panel has finished its handshake (now or in an earlier attempt).
+    // KeyEvents carries the panel's key events, KeyStates the live states (see kButtonRequest).
+    case FrameId::KeyEvents:
+    case FrameId::KeyStates:
+      if (!handshake_done_) {
+        handshake_done_ = true;
+        open_ = true;
+        unknown_pending_ = false;
+        if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake already done (key frame received)");
+      }
+      DecodeButtons(payload + 2, payload_len - 2, id == FrameId::KeyEvents);
+      return;
+
+    // Known frames that need no handling here.
+    case FrameId::Leds:       // mainboard -> panel, we never receive it
+    case FrameId::Status:     // the panel's answer to our status frame
+    case FrameId::PanelTick:  // the panel's keepalive
+      break;
+
+    default:
+      // Valid framing but an id we do not know: remember it for the rate limited report in Tick().
+      RememberUnknownFrame(frame, len);
+      break;
   }
 
   if (!handshake_done_) TryHandshakeReply(frame, len);
 }
 
-void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len) {
-  const uint16_t seq = button_frame_seq_++;
+void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len) {
+  unknown_head_len_ = static_cast<uint8_t>((len < UNKNOWN_HEAD_BYTES) ? len : UNKNOWN_HEAD_BYTES);
+  memcpy(unknown_head_, frame, unknown_head_len_);
+  unknown_pending_ = true;
+}
+
+void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, const bool from_events) {
+  const Debug source = from_events ? Debug::KeyEvents : Debug::KeyStates;
   for (size_t pos = 0; pos < len && pos < kButtonPositions; pos++) {
     // The keys are active low: 0x00 = pressed, 0x01 = released (measured on a C500A).
     const bool pressed = (states[pos] == 0x00);
     if (pressed == last_buttons_[pos]) continue;
     last_buttons_[pos] = pressed;
-    if (pressed && button_press_count_[pos] < 0xFFFF) button_press_count_[pos]++;
-    RecordButtonEvent(seq, static_cast<uint8_t>(pos), states[pos]);
 
     const uint8_t id = kButtonIdByPos[pos];
-    ULOG_INFO("YFUI OEM: button pos %u (id %u) value 0x%02X %s", (unsigned)pos, (unsigned)id, (unsigned)states[pos],
-              pressed ? "pressed" : "released");
+    if (DebugEnabled(source) || DebugEnabled(Debug::Frames)) {
+      ULOG_INFO("YFUI OEM: key pos %u (id %u) value 0x%02X %s", (unsigned)pos, (unsigned)id, (unsigned)states[pos],
+                pressed ? "pressed" : "released");
+    }
     if (id != 0 && events_.button) events_.button(id, pressed, 0);
-  }
-}
-
-void YFCoverUIOEMProtocol::RecordButtonEvent(const uint16_t seq, const uint8_t pos, const uint8_t value) {
-  button_history_[button_history_pos_] = ButtonEvent{.seq = seq, .pos = pos, .value = value};
-  button_history_pos_ = static_cast<uint8_t>((button_history_pos_ + 1U) % BUTTON_HISTORY);
-}
-
-void YFCoverUIOEMProtocol::UpdateFrameStats(const uint8_t* frame, size_t len) {
-  const uint8_t* payload = frame + 3;
-  const size_t payload_len = len - 4U;
-  const uint8_t type = (payload_len > 0) ? payload[0] : 0xFF;
-  const uint8_t sub = (payload_len > 1) ? payload[1] : 0xFF;
-
-  FrameStat* slot = nullptr;
-  for (size_t i = 0; i < frame_stat_count_; i++) {
-    if (frame_stats_[i].type == type && frame_stats_[i].sub == sub && frame_stats_[i].len == frame[2]) {
-      slot = &frame_stats_[i];
-      break;
-    }
-  }
-  if (slot == nullptr) {
-    if (frame_stat_count_ >= FRAME_STAT_SLOTS) {
-      // Never drop silently: a frame type we cannot track is a hint that something is missing.
-      ULOG_WARNING("YFUI OEM: frame census full, ignoring %02X/%02X len=0x%02X", (unsigned)type, (unsigned)sub,
-                   (unsigned)frame[2]);
-      return;
-    }
-    slot = &frame_stats_[frame_stat_count_++];
-    *slot = FrameStat{};
-    slot->type = type;
-    slot->sub = sub;
-    slot->len = frame[2];
-    ULOG_INFO("YFUI OEM: new frame type %02X/%02X len=0x%02X", (unsigned)type, (unsigned)sub, (unsigned)frame[2]);
-  }
-
-  slot->count++;
-
-  // Keep the last payload and log a change: on a panel that reports states rather than events this
-  // is where a pressed button (or any other state change) becomes visible.
-  const size_t n = (payload_len < sizeof(slot->payload)) ? payload_len : sizeof(slot->payload);
-  bool changed = false;
-  for (size_t i = 0; i < n; i++) {
-    if (slot->payload[i] != payload[i]) changed = true;
-    slot->payload[i] = payload[i];
-  }
-  if (changed) {
-    char line[16 * 3 + 1];
-    size_t pos = 0;
-    for (size_t i = 0; i < n && (pos + 3U) < sizeof(line); i++) {
-      pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", payload[i]));
-    }
-    line[pos] = '\0';
-    ULOG_INFO("YFUI OEM: %02X/%02X payload changed: %s", (unsigned)type, (unsigned)sub, line);
   }
 }
 
@@ -542,13 +550,18 @@ void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
 
     handshake_sent_mask_ |= static_cast<uint8_t>(1U << i);
 
-    LogFrame("TX", step.response, step.response_len);
+    const FrameId reply_id = GetFrameId(step.response + 3);
+    const uint16_t bit = DebugBitForFrame(reply_id);
+    if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
+      LogFrame("TX", step.response, step.response_len);
+    }
     Send(step.response, step.response_len);
 
     if (step.completes) {
       handshake_done_ = true;
       open_ = true;
-      ULOG_INFO("YFUI OEM: handshake done");
+      unknown_pending_ = false;
+      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake done");
     }
     return;
   }
@@ -556,13 +569,13 @@ void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
 
 void YFCoverUIOEMProtocol::StoreInfo(const uint8_t* payload, size_t len) {
   // Keep it printable and NUL terminated; longer strings are truncated.
-  size_t n = 0;
-  for (; n < len && n < (sizeof(info_) - 1U); n++) {
-    const char c = static_cast<char>(payload[n]);
-    info_[n] = (c >= 0x20 && c < 0x7F) ? c : '.';
+  const size_t n = (len < (sizeof(info_) - 1U)) ? len : (sizeof(info_) - 1U);
+
+  for (size_t i = 0; i < n; i++) {
+    const char c = static_cast<char>(payload[i]);
+    info_[i] = (c >= 0x20 && c < 0x7F) ? c : '.';
   }
   info_[n] = '\0';
-  ULOG_INFO("YFUI OEM: panel reports \"%s\"", info_);
 }
 
 }  // namespace xbot::driver::ui
