@@ -60,9 +60,6 @@ struct Input {
   bool Update(bool new_active, uint32_t predate = 0);
   bool GetAndClearPendingEmergency();
 
-  void InjectPress(bool long_press = false);
-  void InjectPress(uint32_t duration);
-
   uint32_t ActiveDuration(const uint32_t now) const {
     return now - active_since;
   }

@@ -81,12 +81,17 @@ class YFCoverUIProtocolBase {
   using TxFn = etl::delegate<void(const uint8_t* data, size_t len)>;
 
   /** @brief Panel events, handled by the driver (input injection). */
-  // TODO: AH20261202 Two button delegates for the same thing?
   struct Events {
-    /** A protocol reported a pressed button as an event with its hold count (OM protocol). */
-    etl::delegate<void(uint8_t button_id, uint8_t press_duration)> button;
-    /** A protocol reported a button level change (OEM protocol, panel sends states). */
-    etl::delegate<void(uint8_t button_id, bool pressed)> button_state;
+    /**
+     * @brief A panel button changed its level.
+     *
+     * @param button_id       logical button id of the panel
+     * @param pressed         true on a press edge, false on a release
+     * @param press_duration  hold count as reported by the panel, 0 for panels that only report
+     *                        levels (OEM). It is used to pre-date the press edge so that the input
+     *                        service classifies a long press correctly.
+     */
+    etl::delegate<void(uint8_t button_id, bool pressed, uint8_t press_duration)> button;
     etl::delegate<void(uint8_t emergency_state)> emergency;
     etl::delegate<void(bool raining)> rain;
   };

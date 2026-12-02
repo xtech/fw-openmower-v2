@@ -468,7 +468,7 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len) {
     const uint8_t id = kButtonIdByPos[pos];
     ULOG_INFO("YFUI OEM: button pos %u (id %u) value 0x%02X %s", (unsigned)pos, (unsigned)id, (unsigned)states[pos],
               pressed ? "pressed" : "released");
-    if (id != 0 && events_.button_state) events_.button_state(id, pressed);
+    if (id != 0 && events_.button) events_.button(id, pressed, 0);
   }
 }
 

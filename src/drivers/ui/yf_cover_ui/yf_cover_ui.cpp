@@ -93,7 +93,6 @@ void YFCoverUI::Start(UARTDriver* uart) {
   YFCoverUIProtocolBase::TxFn tx = etl::make_delegate<YFCoverUI, &YFCoverUI::SendRaw>(*this);
   YFCoverUIProtocolBase::Events events{
       .button = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButton>(*this),
-      .button_state = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButtonState>(*this),
       .emergency = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelEmergency>(*this),
       .rain = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelRain>(*this),
   };
@@ -431,43 +430,28 @@ YFCoverUIStatus YFCoverUI::BuildStatus() const {
 // Panel events
 // ============================================================================
 
-void YFCoverUI::OnPanelButton(const uint8_t button_id, const uint8_t press_duration) {
-  ULOG_DEBUG("YFCoverUI: button %u pressed (duration %u)", button_id, press_duration);
+void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const uint8_t press_duration) {
+  ULOG_DEBUG("YFCoverUI: button %u %s (duration %u)", button_id, pressed ? "pressed" : "released", press_duration);
 
-  // Volume keys of the graphical panels step the low-level master volume (the low level owns it,
-  // see SoundService). They are still forwarded to the input pipeline below.
-  if ((button_id == BUTTON_VOLUME_UP || button_id == BUTTON_VOLUME_DOWN) && robot != nullptr && robot->HasSound()) {
-    AdjustVolume((button_id == BUTTON_VOLUME_UP) ? 1 : -1);
-  }
-
-  const bool long_press = (press_duration >= 1);
-
-  // Inject press into any registered Input configured as a button with matching button_id.
-  // Button inputs are identified by bit 7 of channel being set (BUTTON_FLAG).
-  // Bits [6:0] of channel carry the configured button_id.
-  for (auto& input : Inputs()) {
-    if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel) &&
-        YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == button_id) {
-      input.InjectPress(long_press);
-    }
-  }
-}
-
-void YFCoverUI::OnPanelButtonState(const uint8_t button_id, const bool pressed) {
-  ULOG_DEBUG("YFCoverUI: button %u %s", button_id, pressed ? "pressed" : "released");
-
-  // Volume keys of the graphical panels step the low-level master volume on the press edge.
+  // Volume keys of the graphical panels step the low-level master volume on the press edge (the low
+  // level owns it, see SoundService). They are still forwarded to the input pipeline below.
   if (pressed && (button_id == BUTTON_VOLUME_UP || button_id == BUTTON_VOLUME_DOWN) && robot != nullptr &&
       robot->HasSound()) {
     AdjustVolume((button_id == BUTTON_VOLUME_UP) ? 1 : -1);
   }
 
-  // Level based panels report press and release, so the input service measures the press duration
-  // itself (short/long press handling stays in the InputService).
+  // Panels that report levels (OEM) let the input service measure the press duration itself. Panels
+  // that report a press together with its hold count (OM) only send one event, so the press edge is
+  // pre-dated - otherwise a long press would look like an instant tap.
+  const uint32_t predate = pressed ? input_service.GetPressDelay(press_duration >= 1) : 0;
+
+  // Inject the level into any registered Input configured as a button with matching button_id.
+  // Button inputs are identified by bit 7 of channel being set (BUTTON_FLAG).
+  // Bits [6:0] of channel carry the configured button_id.
   for (auto& input : Inputs()) {
     if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel) &&
         YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == button_id) {
-      input.Update(pressed);
+      input.Update(pressed, predate);
     }
   }
 }

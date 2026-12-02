@@ -177,7 +177,12 @@ void YFCoverUIOMProtocol::HandleVersion(const msg_get_version* msg) {
 
 void YFCoverUIOMProtocol::HandleButton(const msg_event_button* msg) {
   ULOG_DEBUG("YFCoverUI: button %u pressed (duration %u)", msg->button_id, msg->press_duration);
-  if (events_.button) events_.button(static_cast<uint8_t>(msg->button_id & 0x7F), msg->press_duration);
+  if (!events_.button) return;
+  // The OM panel reports a press together with its hold count and no release, so feed the driver a
+  // press/release pair - the same thing the old InjectPress() helper did.
+  const auto button_id = static_cast<uint8_t>(msg->button_id & 0x7F);
+  events_.button(button_id, true, msg->press_duration);
+  events_.button(button_id, false, 0);
 }
 
 void YFCoverUIOMProtocol::HandleEmergency(const msg_event_emergency* msg) {

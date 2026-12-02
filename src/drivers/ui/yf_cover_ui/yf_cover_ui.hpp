@@ -216,8 +216,7 @@ class YFCoverUI : public InputDriver {
   void SniffAppend(const uint8_t* data, size_t len);
 
   // ---- Protocol events ----
-  void OnPanelButton(uint8_t button_id, uint8_t press_duration);
-  void OnPanelButtonState(uint8_t button_id, bool pressed);
+  void OnPanelButton(uint8_t button_id, bool pressed, uint8_t press_duration);
   void OnPanelEmergency(uint8_t state);
   void OnPanelRain(bool raining);
 
