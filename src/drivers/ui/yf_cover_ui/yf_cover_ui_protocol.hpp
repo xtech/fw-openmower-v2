@@ -39,6 +39,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace xbot::driver::ui {
 
@@ -75,6 +76,82 @@ enum class Debug : uint16_t {
   Status = 1 << 13,      ///< OEM: status frame
   PanelTick = 1 << 14,   ///< OEM: panel keepalive
 };
+
+/**
+ * @brief Button ids reported by the panels.
+ *
+ * The values are the ids on the wire and identical for the OM and the OEM protocol, so a single
+ * input configuration works for both. In the input config a button may also be given by name
+ * ("button_id: ok"), see YFCoverUIButtonFromName().
+ */
+enum class YFCoverUIButton : uint8_t {
+  NONE = 0,  ///< no button, used for unused frame positions
+  CLK = 1,
+  HOME = 2,  ///< OM panels report it, OEM panels wire this key straight to the carrier board
+  PLAY = 3,  ///< like HOME
+  S1 = 4,
+  S2 = 5,
+  LOCK = 6,
+  OK = 7,
+  MON = 8,  ///< volume up on the graphical panels
+  TUE = 9,  ///< volume down on the graphical panels
+  WED = 10,
+  THU = 11,
+  FRI = 12,
+  SAT = 13,
+  SUN = 14,
+};
+
+namespace detail {
+
+/// One entry of the button name table (names are lower case, they double as log output).
+struct ButtonName {
+  const char* name;
+  YFCoverUIButton button;
+};
+
+inline constexpr ButtonName BUTTON_NAMES[] = {
+    {"clk", YFCoverUIButton::CLK}, {"home", YFCoverUIButton::HOME}, {"play", YFCoverUIButton::PLAY},
+    {"s1", YFCoverUIButton::S1},   {"s2", YFCoverUIButton::S2},     {"lock", YFCoverUIButton::LOCK},
+    {"ok", YFCoverUIButton::OK},   {"mon", YFCoverUIButton::MON},   {"tue", YFCoverUIButton::TUE},
+    {"wed", YFCoverUIButton::WED}, {"thu", YFCoverUIButton::THU},   {"fri", YFCoverUIButton::FRI},
+    {"sat", YFCoverUIButton::SAT}, {"sun", YFCoverUIButton::SUN},
+};
+
+}  // namespace detail
+
+/// @return canonical (lower case) name of a button id, "?" for unknown ones.
+inline const char* YFCoverUIButtonToString(const YFCoverUIButton button) {
+  for (const detail::ButtonName& entry : detail::BUTTON_NAMES) {
+    if (entry.button == button) return entry.name;
+  }
+  return "?";
+}
+
+/**
+ * @brief Look up a button by name (case insensitive, e.g. "ok" or "S1").
+ * @param text    Name from the input config.
+ * @param button  Set to the matching id when the lookup succeeds.
+ * @return true if @p text names a button.
+ */
+inline bool YFCoverUIButtonFromName(const char* text, YFCoverUIButton& button) {
+  if (text == nullptr) return false;
+  const size_t len = strlen(text);
+  for (const detail::ButtonName& entry : detail::BUTTON_NAMES) {
+    if (strlen(entry.name) != len) continue;
+    size_t i = 0;
+    for (; i < len; i++) {
+      char c = text[i];
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      if (c != entry.name[i]) break;
+    }
+    if (i == len) {
+      button = entry.button;
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * @brief Protocol independent snapshot of everything the panels display.

@@ -116,12 +116,16 @@ class YFCoverUI : public InputDriver {
    *  - "channel": "latch"|"stop1"|"stop2"|"lift"|"liftx"
    *               → emergency channel; stores bit position (0–4) in channel byte.
    *  - "channel": "button" → button channel; sets bit 7 in channel byte. Needs "button_id".
-   *  - "button_id": <uint> (0–127) → button_id the panel sends in its button event.
+   *  - "button_id": <uint> or <string> → the button the panel reports, either as id (0–127) or as
+   *               name from YFCoverUIButton ("clk", "s1", "s2", "lock", "ok", "mon" ... "sun"),
+   *               case insensitive. Both protocols use the same ids.
    *
    * Driver wide settings come as "id"/"value" pairs:
    *  - "id":"protocol", "value":"auto"|"om"|"oem" → protocol selection (AUTO by default).
-   *  - "id":"hall_mux", "value":"om"|"oem_idc"   → hall sensor source on carrier boards with
+   *  - "id":"hall_mux", "value":"om"|"oem_idc"    → hall sensor source on carrier boards with
    *               the OEM IDC plug (v1.2.0+).
+   *  - "id":"debug", "value":<Debug mask>         → protocol debug output, see Debug in
+   *               yf_cover_ui_protocol.hpp ("off" by default).
    */
   bool OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key, lwjson_stream_type_t type,
                           Input& input) override;

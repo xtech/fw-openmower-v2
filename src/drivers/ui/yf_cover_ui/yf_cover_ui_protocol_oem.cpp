@@ -121,8 +121,9 @@ constexpr uint32_t PANEL_TIMEOUT_MS = 10000;
 /// Cycle of the cyclic mainboard frames. TODO(RE): the original mainboard used ~75 ms.
 constexpr uint32_t CYCLE_MS = 100;
 
-// LED codes used in the LED frame. The panel itself does the blinking: the high nibble is the
-// mode (1 = on, 2 = blink) and the low nibble the period (0 = 500 ms, 1 = 250 ms, 2 = 125 ms).
+// LED codes used in the LED frame, one byte per LED. The panel itself does the blinking: the high
+// nibble is the mode (1 = on, 2 = blink) and the low nibble the period (0 = 500 ms, 1 = 250 ms,
+// 2 = 125 ms).
 constexpr uint8_t LED_OFF = 0x00;
 constexpr uint8_t LED_ON = 0x10;
 constexpr uint8_t LED_BLINK_SLOW = 0x20;  // 500 ms
@@ -192,12 +193,15 @@ constexpr uint8_t kStatusFrame[] = {0x55, 0xAA, 0x05, 0x50, 0x84, 0x00, 0xFF, 0x
  *
  * Measured on a C500A by pressing all 12 keys: 0 CLK, 1 S1, 2 S2, 3 LOCK, 4 OK, 5 MON, 6 TUE,
  * 7 WED, 8 THU, 9 FRI, 10 SAT, 11 SUN. Position 12 is unused.
- * The ids are the same ones the OM panels use, so a single ROS input configuration works for both
- * protocols: CLK=1, S1=4, S2=5, LOCK=6, OK=7, MON=8 ... SUN=14.
- * HOME(2) and PLAY(3) do not appear in the frame - they are wired directly to the carrier board
- * (GPIO) on the OEM panels. A 0 marks a position without a known button.
+ * The ids are the same ones the OM panels use (see YFCoverUIButton), so a single ROS input
+ * configuration works for both protocols. HOME and PLAY do not appear in the frame - on the OEM
+ * panels they are wired directly to the carrier board (GPIO).
  */
-constexpr uint8_t kButtonIdByPos[] = {1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0};
+constexpr YFCoverUIButton kButtonIdByPos[] = {
+    YFCoverUIButton::CLK, YFCoverUIButton::S1,  YFCoverUIButton::S2,   YFCoverUIButton::LOCK, YFCoverUIButton::OK,
+    YFCoverUIButton::MON, YFCoverUIButton::TUE, YFCoverUIButton::WED,  YFCoverUIButton::THU,  YFCoverUIButton::FRI,
+    YFCoverUIButton::SAT, YFCoverUIButton::SUN, YFCoverUIButton::NONE,
+};
 constexpr size_t kButtonPositions = sizeof(kButtonIdByPos) / sizeof(kButtonIdByPos[0]);
 
 }  // namespace
@@ -525,12 +529,14 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
     if (pressed == last_buttons_[pos]) continue;
     last_buttons_[pos] = pressed;
 
-    const uint8_t id = kButtonIdByPos[pos];
+    const YFCoverUIButton id = kButtonIdByPos[pos];
     if (DebugEnabled(source) || DebugEnabled(Debug::Frames)) {
-      ULOG_INFO("YFUI OEM: key pos %u (id %u) value 0x%02X %s", (unsigned)pos, (unsigned)id, (unsigned)states[pos],
-                pressed ? "pressed" : "released");
+      ULOG_INFO("YFUI OEM: key pos %u (%s) value 0x%02X %s", (unsigned)pos, YFCoverUIButtonToString(id),
+                (unsigned)states[pos], pressed ? "pressed" : "released");
     }
-    if (id != 0 && events_.button) events_.button(id, pressed, 0);
+    if (id != YFCoverUIButton::NONE && events_.button) {
+      events_.button(static_cast<uint8_t>(id), pressed, 0);
+    }
   }
 }
 

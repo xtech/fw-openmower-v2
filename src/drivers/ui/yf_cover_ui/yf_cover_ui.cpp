@@ -34,8 +34,8 @@ using namespace xbot::driver::input;
 // Volume keys of the graphically modified panels (MON/TUE on the calendar panels, see
 // CoverUI/Firmware/CoverUI/YardForce/include/Buttons.hpp). Same ids the old low level used, so a
 // single input configuration works for both protocols.
-static constexpr uint8_t BUTTON_VOLUME_UP = 8;
-static constexpr uint8_t BUTTON_VOLUME_DOWN = 9;
+static constexpr YFCoverUIButton BUTTON_VOLUME_UP = YFCoverUIButton::MON;
+static constexpr YFCoverUIButton BUTTON_VOLUME_DOWN = YFCoverUIButton::TUE;
 static constexpr uint8_t VOLUME_STEP = 5;  ///< Step per key press, same as the Sabo cover UI
 
 static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
@@ -179,10 +179,21 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
     return false;
   }
   if (strcmp(key, "button_id") == 0) {
-    uint8_t button_id = 0;
-    if (!JsonGetNumber(jsp, type, button_id)) return false;
+    // Accepts the id from the panel ("7") as well as its name ("ok"), see YFCoverUIButton.
+    YFCoverUIButton button = YFCoverUIButton::NONE;
+    if (type == LWJSON_STREAM_TYPE_STRING) {
+      if (!YFCoverUIButtonFromName(jsp->data.str.buff, button)) {
+        ULOG_ERROR("YFCoverUI: unknown button name \"%s\"", jsp->data.str.buff);
+        return false;
+      }
+    } else {
+      uint8_t raw_id = 0;
+      if (!JsonGetNumber(jsp, type, raw_id)) return false;
+      button = static_cast<YFCoverUIButton>(raw_id);
+    }
     // Store the button_id in bits [6:0]; preserve bit 7 (BUTTON_FLAG) set by "channel":"button".
-    input.yf_cover_ui.channel = static_cast<uint8_t>(YFCoverUIChannel::BUTTON_FLAG) | (button_id & 0x7F);
+    input.yf_cover_ui.channel =
+        static_cast<uint8_t>(YFCoverUIChannel::BUTTON_FLAG) | (static_cast<uint8_t>(button) & 0x7F);
     return true;
   }
 
@@ -494,13 +505,15 @@ YFCoverUIStatus YFCoverUI::BuildStatus() const {
 // ============================================================================
 
 void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const uint8_t press_duration) {
-  ULOG_DEBUG("YFCoverUI: button %u %s (duration %u)", button_id, pressed ? "pressed" : "released", press_duration);
+  const auto button = static_cast<YFCoverUIButton>(button_id);
+  ULOG_DEBUG("YFCoverUI: button %s %s (duration %u)", YFCoverUIButtonToString(button), pressed ? "pressed" : "released",
+             press_duration);
 
   // Volume keys of the graphical panels step the low-level master volume on the press edge (the low
   // level owns it, see SoundService). They are still forwarded to the input pipeline below.
-  if (pressed && (button_id == BUTTON_VOLUME_UP || button_id == BUTTON_VOLUME_DOWN) && robot != nullptr &&
+  if (pressed && (button == BUTTON_VOLUME_UP || button == BUTTON_VOLUME_DOWN) && robot != nullptr &&
       robot->HasSound()) {
-    AdjustVolume((button_id == BUTTON_VOLUME_UP) ? 1 : -1);
+    AdjustVolume((button == BUTTON_VOLUME_UP) ? 1 : -1);
   }
 
   // Panels that report levels (OEM) let the input service measure the press duration itself. Panels
