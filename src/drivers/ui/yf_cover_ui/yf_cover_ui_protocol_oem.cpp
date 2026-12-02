@@ -383,7 +383,7 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
 void YFCoverUIOEMProtocol::OnRx(const uint8_t* data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     if (rx_len_ >= sizeof(rx_buf_)) {
-      ULOG_WARNING("YFUI OEM: RX buffer overflow, dropping one byte");
+      if (!IsProbing()) ULOG_WARNING("YFUI OEM: RX buffer overflow, dropping one byte");
       DropFirstByte();
     }
     rx_buf_[rx_len_++] = data[i];
@@ -407,14 +407,14 @@ void YFCoverUIOEMProtocol::ParseBuffered() {
 
     const size_t frame_len = static_cast<size_t>(rx_buf_[2]) + 4U;
     if (frame_len > sizeof(rx_buf_)) {
-      ULOG_WARNING("YFUI OEM: implausible frame length 0x%02X, resyncing", rx_buf_[2]);
+      if (!IsProbing()) ULOG_WARNING("YFUI OEM: implausible frame length 0x%02X, resyncing", rx_buf_[2]);
       DropFirstByte();
       continue;
     }
     if (rx_len_ < frame_len) return;  // frame not complete yet
 
     if (Checksum(rx_buf_, frame_len - 1U) != rx_buf_[frame_len - 1U]) {
-      ULOG_WARNING("YFUI OEM: checksum mismatch (len 0x%02X), resyncing", rx_buf_[2]);
+      if (!IsProbing()) ULOG_WARNING("YFUI OEM: checksum mismatch (len 0x%02X), resyncing", rx_buf_[2]);
       DropFirstByte();
       continue;
     }
@@ -456,6 +456,8 @@ void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, 
 
 void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   frame_pending_ = true;
+  // A complete, checksum verified frame: this is an OEM panel (see HasSeenFrame()).
+  MarkFrameSeen();
 
   const uint8_t* payload = frame + 3;
   const size_t payload_len = len - 4U;

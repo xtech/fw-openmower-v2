@@ -11,19 +11,21 @@
  * @file yf_cover_ui.hpp
  * @brief Driver for the YardForce Cover UI (yf_cover_ui) panel on the YardForce 500 mower.
  *
- * The panel hangs on UART7 (115200 8N1). Which protocol it speaks is decided at runtime
- * (input config key "protocol", default AUTO):
+ * The panel hangs on UART7 (115200 8N1). There is no protocol configuration: both known panel
+ * families talk on their own, so the driver listens from boot on and picks the family from the
+ * first valid frame (see YFCoverUIProtocolBase::HasSeenFrame()):
  *  - OM:  OpenMower COBS/CRC-16 protocol - stock C500 panels re-flashed with the OM firmware and
  *         the graphically modified panels (see yf_cover_ui_protocol_om.hpp)
- *  - OEM: the original YardForce mainboard protocol - not implemented yet
+ *  - OEM: the original YardForce mainboard protocol (see yf_cover_ui_protocol_oem.hpp)
+ * After a link loss the detection runs again, so a swapped panel is picked up without a reboot.
  *
  * This driver owns the transport (UART + DMA reception + comms thread), the input configuration
  * and the mapping into the InputService. Everything protocol specific (framing, messages, LED and
  * button mapping, timing) lives in a YFCoverUIProtocolBase implementation; the driver hands those
  * a YFCoverUIStatus snapshot instead of letting them poke the services.
  *
- * The UART is started in Start() and the protocol runs from boot on, so the panel shows battery /
- * emergency state even without any high level (ROS) configuration.
+ * The UART is started in Start() and the protocol runs from boot on, so the panel shows battery,
+ * charging, GPS and emergency state even without any high level (ROS) configuration.
  */
 
 #ifndef YF_COVER_UI_HPP
@@ -121,7 +123,6 @@ class YFCoverUI : public InputDriver {
    *               case insensitive. Both protocols use the same ids.
    *
    * Driver wide settings come as "id"/"value" pairs:
-   *  - "id":"protocol", "value":"auto"|"om"|"oem" → protocol selection (AUTO by default).
    *  - "id":"hall_mux", "value":"om"|"oem_idc"    → hall sensor source on carrier boards with
    *               the OEM IDC plug (v1.2.0+).
    *  - "id":"debug", "value":<Debug mask>         → protocol debug output, see Debug in
@@ -130,10 +131,6 @@ class YFCoverUI : public InputDriver {
   bool OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key, lwjson_stream_type_t type,
                           Input& input) override;
   bool OnStart() override;
-
-  // Protocol selection: written from the input-service config thread, read from the comms thread.
-  // AUTO lets the driver detect what is on the wire, OM pins the OpenMower protocol.
-  etl::atomic<YFCoverUIProtocol> protocol_{YFCoverUIProtocol::AUTO};
 
  private:
   uint8_t hall_mux_value_ = 0;  ///< 0=OM-XHST's or robot-adaptor plug, 1=OEM IDC
@@ -162,8 +159,10 @@ class YFCoverUI : public InputDriver {
   static constexpr size_t RX_MAX_PKT_CODED = RX_MAX_PKT_DECODED + (RX_MAX_PKT_DECODED / 254) + 1;  // COBS worst case
   static constexpr size_t DMA_RX_BUFFER_SIZE = 2 * (RX_MAX_PKT_CODED + 1);
   volatile uint8_t dma_rx_buffer_[DMA_RX_BUFFER_SIZE]{};
-  size_t rx_seen_len_ = 0;       ///< how many bytes of dma_rx_buffer_ the thread has already consumed
-  uint32_t rx_bytes_total_ = 0;  ///< received byte counter, for the "no panel recognised" log
+  size_t rx_seen_len_ = 0;            ///< how many bytes of dma_rx_buffer_ the thread has already consumed
+  uint32_t rx_bytes_total_ = 0;       ///< received byte counter, for the "no panel recognised" log
+  bool rx_activity_ = false;          ///< something arrived since the last "no panel link" log
+  uint32_t last_no_link_log_ms_ = 0;  ///< when that message was logged last (0 = never)
 
   // ---- Diagnostics ----
   // Debug output is selected per frame type through the "debug" input config entry (see Debug in
@@ -187,8 +186,10 @@ class YFCoverUI : public InputDriver {
   static void ThreadHelper(void* instance);
   void ThreadFunc();
 
-  /** @brief Pick the protocol implementation for the current configuration (comms thread). */
-  void UpdateProtocol();
+  /** @brief Make @p impl the active protocol implementation after a successful detection. */
+  void ActivateProtocol(YFCoverUIProtocolBase* impl);
+  /** @brief Forget the detected family and the implementation state (after a link loss). */
+  void RestartDetection();
 
   /** @brief Build the protocol independent state snapshot (reads the services). */
   YFCoverUIStatus BuildStatus() const;

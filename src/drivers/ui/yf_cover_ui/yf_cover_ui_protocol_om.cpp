@@ -107,7 +107,8 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
         if (res.status == COBS_DECODE_OK) {
           HandleMessage(decode_buf_, res.out_len);
         } else {
-          ULOG_WARNING("YFCoverUI: COBS decode error (status %u, len=%u)", (unsigned)res.status, (unsigned)rx_len_);
+          if (!IsProbing())
+            ULOG_WARNING("YFCoverUI: COBS decode error (status %u, len=%u)", (unsigned)res.status, (unsigned)rx_len_);
         }
         rx_len_ = 0;
       }
@@ -116,7 +117,7 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
         rx_buf_[rx_len_++] = b;
       } else {
         // Buffer overflow — discard accumulated data and start over
-        ULOG_WARNING("YFCoverUI: RX buffer overflow, discarding");
+        if (!IsProbing()) ULOG_WARNING("YFCoverUI: RX buffer overflow, discarding");
         rx_len_ = 0;
       }
     }
@@ -128,15 +129,18 @@ void YFCoverUIOMProtocol::HandleMessage(const uint8_t* buf, size_t len) {
 
   // Validate CRC (last 2 bytes are the CRC, over all preceding bytes)
   if (len < 3) {
-    ULOG_WARNING("YFCoverUI: message too short (%u bytes)", (unsigned)len);
+    if (!IsProbing()) ULOG_WARNING("YFCoverUI: message too short (%u bytes)", (unsigned)len);
     return;
   }
   const uint16_t received_crc = static_cast<uint16_t>(buf[len - 2]) | (static_cast<uint16_t>(buf[len - 1]) << 8);
   const uint16_t computed_crc = CalcCRC(buf, len - 2);
   if (received_crc != computed_crc) {
-    ULOG_WARNING("YFCoverUI: CRC mismatch (got 0x%04X, expected 0x%04X)", received_crc, computed_crc);
+    if (!IsProbing()) ULOG_WARNING("YFCoverUI: CRC mismatch (got 0x%04X, expected 0x%04X)", received_crc, computed_crc);
     return;
   }
+
+  // A complete, CRC verified packet: this is an OM panel (see YFCoverUIProtocolBase::HasSeenFrame()).
+  MarkFrameSeen();
 
   switch (static_cast<YFCoverUIFrame>(buf[0])) {
     case YFCoverUIFrame::GetVersion:

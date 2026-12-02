@@ -45,10 +45,16 @@ namespace xbot::driver::ui {
 
 // ---- Protocol selection (input config key "protocol") ----
 
+/**
+ * @brief Which panel family an implementation speaks.
+ *
+ * There is no protocol configuration: both implementations listen all the time and the family is
+ * detected from the panel's own traffic (see YFCoverUIProtocolBase::HasSeenFrame()). The enum is
+ * only used to tell the implementations apart in logs and comparisons.
+ */
 enum class YFCoverUIProtocol : uint8_t {
-  AUTO = 0,  ///< Detect the panel's protocol (default)
-  OM = 1,    ///< OpenMower COBS based protocol (stock/modded panels with OM firmware)
-  OEM = 2,   ///< YardForce OEM protocol (not implemented yet)
+  OM = 0,   ///< OpenMower COBS based protocol (modded panels with OM firmware)
+  OEM = 1,  ///< YardForce OEM protocol (stock panels)
 };
 
 /**
@@ -258,7 +264,48 @@ class YFCoverUIProtocolBase {
     debug_mask_ = mask;
   }
 
+  /**
+   * @brief Tell the implementation that the panel family is not known yet.
+   *
+   * While probing, the driver feeds every received byte to both implementations, so each of them
+   * sees a lot of garbage from the other family. Bit errors are reported once the family is known,
+   * not while probing.
+   */
+  void SetProbing(const bool probing) {
+    probing_ = probing;
+  }
+
+  /**
+   * @return true once a complete frame of this protocol has been received.
+   *
+   * This is how the driver tells the panel families apart: a panel that talks with a valid
+   * framing of one protocol is that protocol's panel (both families send on their own).
+   */
+  [[nodiscard]] bool HasSeenFrame() const {
+    return frames_seen_ != 0;
+  }
+
+  /**
+   * @brief Forget the detection state, so the panel family is looked for again.
+   *
+   * Used at start and whenever the panel support gets switched off, so a later re-enable detects
+   * from scratch.
+   */
+  void RestartDetection() {
+    frames_seen_ = 0;
+    probing_ = true;
+  }
+
  protected:
+  /** @brief Mark that a complete, checksum-verified frame of this protocol has been received. */
+  void MarkFrameSeen() {
+    frames_seen_ = 1;
+  }
+  /** @return true while the driver is looking for the panel family (see SetProbing()). */
+  [[nodiscard]] bool IsProbing() const {
+    return probing_;
+  }
+
   /**
    * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ms".
    */
@@ -284,6 +331,8 @@ class YFCoverUIProtocolBase {
   TxFn tx_{};
   Events events_{};
   const etl::atomic<uint16_t>* debug_mask_ = nullptr;  ///< owned by the driver (see SetDebugMask)
+  bool probing_ = false;                               ///< see SetProbing()
+  uint8_t frames_seen_ = 0;                            ///< see HasSeenFrame()
   bool open_ = false;                                  ///< panel answers
   uint16_t version_ = 0;                               ///< panel firmware version
 };

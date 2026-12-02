@@ -21,7 +21,6 @@
 #include <globals.hpp>
 #include <json_stream.hpp>
 #include <services.hpp>
-#include <ulog_rate_limit.hpp>
 
 namespace xbot::driver::ui {
 
@@ -71,6 +70,26 @@ static bool DebugNameMatches(const char* token, size_t len, const char* name) {
     if (a != name[i]) return false;
   }
   return name[i] == '\0';
+}
+
+/**
+ * @brief GPS quality 0..1 (negative = no fix), derived from the local GPS service.
+ *
+ * The high level's quality value only exists while ROS is running, so the panel would stay dark
+ * during the 30-40 s before ROS comes up. This mapping gives the 4 segment GPS bar something to
+ * show as soon as the receiver has a fix: 0.25 for a 2D fix, up to 0.75 for a 3D fix with many
+ * satellites and 1.0 for an RTK fix.
+ */
+static float LocalGpsQuality() {
+  using GpsState = xbot::driver::gps::GpsDriver::GpsState;
+  const GpsState& state = gps_service.GetGpsState();
+  if (state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
+  if (state.rtk_type == GpsState::RTK_FIX) return 1.0f;
+  if (state.rtk_type == GpsState::RTK_FLOAT) return 0.75f;
+  if (state.fix_type == GpsState::FIX_2D) return 0.25f;
+
+  const uint8_t satellites = (state.num_sv > 12) ? 12 : state.num_sv;
+  return 0.25f + 0.5f * static_cast<float>(satellites) / 12.0f;  // 0.25 .. 0.75
 }
 
 // ============================================================================
@@ -132,6 +151,9 @@ void YFCoverUI::Start(UARTDriver* uart) {
   oem_protocol_.Init(tx, events);
   om_protocol_.SetDebugMask(&debug_mask_);
   oem_protocol_.SetDebugMask(&debug_mask_);
+  // The panel family is not known yet: both implementations listen (and stay quiet) until one of
+  // them completes a valid frame, see FeedRx().
+  RestartDetection();
 
   thread_ = chThdCreateStatic(&wa_, sizeof(wa_), NORMALPRIO - 1, ThreadHelper, this);
 #ifdef USE_SEGGER_SYSTEMVIEW
@@ -205,10 +227,6 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       input.yf_cover_ui.flags |= Input::YF_FLAG_HALL_MUX;
       return true;
     }
-    if (strcmp(jsp->data.str.buff, "protocol") == 0) {
-      input.yf_cover_ui.flags |= Input::YF_FLAG_PROTOCOL;
-      return true;
-    }
     if (strcmp(jsp->data.str.buff, "debug") == 0) {
       input.yf_cover_ui.flags |= Input::YF_FLAG_DEBUG;
       return true;
@@ -218,22 +236,7 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
   }
   if (strcmp(key, "value") == 0) {
     JsonExpectType(STRING);
-    if (input.yf_cover_ui.flags & Input::YF_FLAG_PROTOCOL) {
-      if (strcmp(jsp->data.str.buff, "auto") == 0) {
-        protocol_.store(YFCoverUIProtocol::AUTO);
-        return true;
-      }
-      if (strcmp(jsp->data.str.buff, "om") == 0) {
-        protocol_.store(YFCoverUIProtocol::OM);
-        return true;
-      }
-      if (strcmp(jsp->data.str.buff, "oem") == 0) {
-        protocol_.store(YFCoverUIProtocol::OEM);
-        return true;
-      }
-      ULOG_ERROR("YFCoverUI: unknown protocol value \"%s\"", jsp->data.str.buff);
-      return false;
-    } else if (input.yf_cover_ui.flags & Input::YF_FLAG_HALL_MUX) {
+    if (input.yf_cover_ui.flags & Input::YF_FLAG_HALL_MUX) {
       if (strcmp(jsp->data.str.buff, "om") == 0) {
         hall_mux_value_ = 0;
         return true;
@@ -292,29 +295,32 @@ void YFCoverUI::ThreadHelper(void* instance) {
   static_cast<YFCoverUI*>(instance)->ThreadFunc();
 }
 
-void YFCoverUI::UpdateProtocol() {
-  const YFCoverUIProtocol wanted = protocol_.load();
+void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
+  protocol_impl_ = impl;
+  protocol_impl_->SetProbing(false);
+  ULOG_INFO("YFCoverUI: detected a %s panel", (impl->Type() == YFCoverUIProtocol::OEM) ? "oem" : "om");
+}
 
-  // AUTO currently probes with the OM protocol only; the OEM auto detection joins here once the
-  // OEM protocol is understood well enough to tell the panels apart (TODO(autodetect)).
-  YFCoverUIProtocolBase* wanted_impl = &om_protocol_;
-  if (wanted == YFCoverUIProtocol::OEM) wanted_impl = &oem_protocol_;
-
-  if (protocol_impl_ == wanted_impl) return;  // unchanged
-
-  protocol_impl_ = wanted_impl;
-  protocol_impl_->Reset();
-  ULOG_INFO("YFCoverUI: using the %s protocol", (wanted_impl->Type() == YFCoverUIProtocol::OEM) ? "oem" : "om");
+void YFCoverUI::RestartDetection() {
+  // Drop the detected family and the state of both implementations: the next panel frame picks the
+  // family again (a panel that was swapped or re-flashed is picked up without a reboot).
+  if (protocol_impl_ != nullptr) {
+    protocol_impl_->Reset();
+    protocol_impl_ = nullptr;
+  }
+  om_protocol_.Reset();
+  oem_protocol_.Reset();
+  om_protocol_.RestartDetection();
+  oem_protocol_.RestartDetection();
 }
 
 void YFCoverUI::ThreadFunc() {
-  // Boot presence probe: if no response arrives within PRESENCE_PROBE_MS, report "no panel" and
-  // repeat that every UNIDENTIFIED_LOG_MS (a panel we cannot talk to yet).
+  // Report "no panel link" right after the probe, then every UNIDENTIFIED_LOG_MS. The state word
+  // tells whether a family was already detected, so a miswired or unsupported panel can be told
+  // apart from one that talks a known protocol but never completes the link.
   const systime_t probe_start = chVTGetSystemTimeX();
 
   while (true) {
-    UpdateProtocol();
-
     // --- Wait for RX events; the timeout paces the protocol tick ---
     const eventmask_t evt = chEvtWaitAnyTimeout(EVT_RX_DMA_WRAP | EVT_RX_CHAR_MATCH, TIME_MS2I(LOOP_PERIOD_MS));
 
@@ -336,50 +342,63 @@ void YFCoverUI::ThreadFunc() {
       }
     }
 
-    if (protocol_impl_ == nullptr) continue;
-
-    // --- Let the protocol do its work (periodic frames, presence poll, timeouts) ---
-    const YFCoverUIStatus status = BuildStatus();
     const uint32_t now_ms = TIME_I2MS(chVTGetSystemTimeX());
-    protocol_impl_->Tick(status, now_ms);
 
-    // --- Diagnostics: flush the pending RX hex dump line once per second ---
-    if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
-      if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
-      if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
-        DebugFlush(true);
-        debug_flush_ms_ = now_ms;
-      }
-    } else if (debug_len_ > 0) {
-      debug_len_ = 0;  // switched off: drop the partial line
-      debug_flush_ms_ = 0;
-    }
+    if (protocol_impl_ != nullptr) {
+      // --- Let the protocol do its work (periodic frames, presence poll, timeouts) ---
+      const YFCoverUIStatus status = BuildStatus();
+      protocol_impl_->Tick(status, now_ms);
 
-    // --- Panel presence, logged on changes only ---
-    const bool open = protocol_impl_->IsOpen();
-    if (open != ui_available_.load()) {
-      ui_available_.store(open);
-      if (open) {
-        ui_present_.store(true);
-        // One line per link - it carries the panel identity, so the protocols keep their own frame
-        // logging behind the debug mask.
-        const char* info = protocol_impl_->Info();
-        if (info[0] != '\0') {
-          ULOG_INFO("yf_cover_ui connected (%s)", info);
-        } else {
-          ULOG_INFO("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
+      // --- Diagnostics: flush the pending RX hex dump line once per second ---
+      if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
+        if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
+        if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+          DebugFlush(true);
+          debug_flush_ms_ = now_ms;
         }
-      } else {
-        ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
-        emergency_state_.store(0);
-        UpdateEmergencyInputs();
+      } else if (debug_len_ > 0) {
+        debug_len_ = 0;  // switched off: drop the partial line
+        debug_flush_ms_ = 0;
+      }
+
+      // --- Panel presence, logged on changes only ---
+      const bool open = protocol_impl_->IsOpen();
+      if (open != ui_available_.load()) {
+        ui_available_.store(open);
+        if (open) {
+          ui_present_.store(true);
+          // One line per link - it carries the panel identity, so the protocols keep their own
+          // frame logging behind the debug mask.
+          const char* info = protocol_impl_->Info();
+          if (info[0] != '\0') {
+            ULOG_INFO("yf_cover_ui connected (%s)", info);
+          } else {
+            ULOG_INFO("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
+          }
+        } else {
+          ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
+          emergency_state_.store(0);
+          UpdateEmergencyInputs();
+          // Back to detection: a panel that gets swapped or re-flashed is picked up again without
+          // a reboot (the next frame decides the family).
+          RestartDetection();
+        }
       }
     }
 
-    // --- Nothing recognised: one message right after the probe, then every UNIDENTIFIED_LOG_MS ---
-    if (!ui_present_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(PRESENCE_PROBE_MS)) {
-      ULOG_EVERY_MS(WARNING, UNIDENTIFIED_LOG_MS, "YFCoverUI: no panel recognised (%lu bytes received, protocol %u)",
-                    (unsigned long)rx_bytes_total_, static_cast<unsigned>(protocol_.load()));
+    // --- No panel link, but something is talking: tell the user, at most every UNIDENTIFIED_LOG_MS ---
+    // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
+    // unplugged) stays silent instead of logging "0 bytes received" forever. The state word tells
+    // whether a family was already detected, so a miswired or unsupported panel can be told apart
+    // from one that talks a known protocol but never completes the link.
+    if (rx_activity_ && !ui_available_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(PRESENCE_PROBE_MS) &&
+        (last_no_link_log_ms_ == 0 || static_cast<uint32_t>(now_ms - last_no_link_log_ms_) >= UNIDENTIFIED_LOG_MS)) {
+      rx_activity_ = false;
+      last_no_link_log_ms_ = now_ms;
+      const char* state = (protocol_impl_ == nullptr)
+                              ? "family not recognised"
+                              : ((protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "oem detected" : "om detected");
+      ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, %s)", (unsigned long)rx_bytes_total_, state);
     }
   }
 }
@@ -391,14 +410,28 @@ void YFCoverUI::ThreadFunc() {
 void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
   if (len == 0) return;
   rx_bytes_total_ += static_cast<uint32_t>(len);
+  rx_activity_ = true;  // there is something on the wire (see the "no panel link" report)
   // Each byte is read exactly once here, so dropping the volatile qualifier for the protocol
   // parser is fine.
   const uint8_t* bytes = const_cast<const uint8_t*>(data);
 
   if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) DebugAppend(bytes, len);
 
-  if (protocol_impl_ == nullptr) return;
-  protocol_impl_->OnRx(bytes, len);
+  if (protocol_impl_ != nullptr) {
+    protocol_impl_->OnRx(bytes, len);
+    return;
+  }
+
+  // Panel family not known yet: hand the bytes to both implementations and take the one that
+  // completes a valid frame first. The OM framing (COBS + CRC16) is the stronger signature, so it
+  // is tried first; the OEM framing (55 AA + 8 bit sum) follows.
+  om_protocol_.OnRx(bytes, len);
+  if (om_protocol_.HasSeenFrame()) {
+    ActivateProtocol(&om_protocol_);
+    return;
+  }
+  oem_protocol_.OnRx(bytes, len);
+  if (oem_protocol_.HasSeenFrame()) ActivateProtocol(&oem_protocol_);
 }
 
 void YFCoverUI::DebugAppend(const uint8_t* data, size_t len) {
@@ -490,9 +523,9 @@ YFCoverUIStatus YFCoverUI::BuildStatus() const {
 
   // Mode in bits 0-5, substate in bits 6-7 (see HighLevelStatus)
   status.high_level = static_cast<uint8_t>(high_level_service.GetStateId());
-  // 0..1 fraction (negative = no fix / no orientation) -> keep the sign
-  const float gps_quality = high_level_service.GetGpsQuality();
-  status.gps_quality = std::isnan(gps_quality) ? -1.0f : gps_quality;
+  // 0..1 fraction (negative = no fix) from the local GPS receiver, so the bar also works before
+  // ROS (and its high level service) is up.
+  status.gps_quality = LocalGpsQuality();
 
   status.emergency_reasons = emergency_service.GetEmergencyReasons();
   status.rain = rain_detected_.load();
@@ -544,7 +577,7 @@ void YFCoverUI::OnPanelRain(const bool raining) {
 void YFCoverUI::UpdateEmergencyInputs() {
   const uint8_t state = emergency_state_.load();
   for (auto& input : Inputs()) {
-    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_PROTOCOL | Input::YF_FLAG_DEBUG)) {
+    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_DEBUG)) {
       continue;  // skip setup-only entries
     }
     const uint8_t ch = input.yf_cover_ui.channel;
