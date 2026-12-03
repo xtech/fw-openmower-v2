@@ -1,14 +1,13 @@
 #ifndef INPUT_DRIVER_HPP
 #define INPUT_DRIVER_HPP
 
-#include <etl/atomic.h>
 #include <etl/string.h>
 #include <hal.h>
 #include <lwjson/lwjson.h>
 
-#include <xbot-service/portable/system.hpp>
-
 #include "robots/include/sabo_common.hpp"
+
+class InputService;
 
 namespace xbot::driver::input {
 struct Input {
@@ -51,28 +50,20 @@ struct Input {
     } yf_cover_ui;
   };
 
-  // State
-  bool IsActive() const {
-    return active;
-  }
-
   bool Update(bool new_active, uint32_t predate = 0);
-  bool GetAndClearPendingEmergency();
 
   void InjectPress(bool long_press = false);
   void InjectPress(uint32_t duration);
 
-  uint32_t ActiveDuration(const uint32_t now) const {
-    return now - active_since;
-  }
-
  private:
-  etl::atomic<bool> active{false};
-  etl::atomic<bool> emergency_pending{false};
+  // InputService holds its mutex while reading or changing the state of a press.
+  bool active{false};
+  bool emergency_pending{false};
   uint32_t active_since{0};
   Input* next_for_driver_{nullptr};
 
   friend class InputDriver;
+  friend class ::InputService;
   friend struct InputIterable;
 };
 

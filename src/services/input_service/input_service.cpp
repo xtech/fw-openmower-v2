@@ -4,6 +4,7 @@
 
 #include <drivers/input/gpio_input_driver.hpp>
 #include <xbot-service/Lock.hpp>
+#include <xbot-service/portable/system.hpp>
 #ifdef DEBUG_BUILD
 #include <drivers/input/simulated_input_driver.hpp>
 #endif
@@ -218,9 +219,12 @@ uint32_t InputService::OnLoop(uint32_t, uint32_t) {
 
 void InputService::SendStatus() {
   uint64_t active_inputs_mask = 0;
-  for (auto& input : all_inputs_) {
-    if (input.IsActive() && input.idx != input.VIRTUAL) {
-      active_inputs_mask |= 1 << input.idx;
+  {
+    Lock lk(&mutex_);
+    for (const auto& input : all_inputs_) {
+      if (input.active && input.idx != Input::VIRTUAL) {
+        active_inputs_mask |= 1 << input.idx;
+      }
     }
   }
 
@@ -230,6 +234,29 @@ void InputService::SendStatus() {
 bool InputService::SendInputEventHelper(Input& input, InputEventType type) {
   uint8_t payload[2] = {input.idx, static_cast<uint8_t>(type)};
   return SendInputEvent(payload, 2);
+}
+
+bool InputService::UpdateInput(Input& input, bool active, uint32_t predate) {
+  uint32_t duration = 0;
+  {
+    Lock lk(&mutex_);
+    active = active != input.invert;
+    if (input.active == active) return false;
+
+    const uint32_t now = xbot::service::system::getTimeMicros() - predate;
+    input.active = active;
+    if (active) {
+      input.active_since = now;
+    } else {
+      duration = now - input.active_since;
+      if (input.emergency_reason != 0 && duration >= input.emergency_delay_ms * 1'000) {
+        input.emergency_pending = true;
+      }
+    }
+  }
+  OnInputChanged(input, active, duration);
+  chEvtBroadcastFlags(&mower_events, MowerEvents::INPUTS_CHANGED);
+  return true;
 }
 
 void InputService::OnInputChanged(Input& input, const bool active, const uint32_t duration) {
@@ -288,18 +315,19 @@ void InputService::OnSimulatedInputsChanged([[maybe_unused]] const uint64_t& new
 #endif
 }
 
-etl::pair<uint16_t, uint32_t> InputService::GetEmergencyReasons(uint32_t now) {
-  // Although the input states are atomic, the vector of inputs is not.
+etl::pair<uint16_t, uint32_t> InputService::GetEmergencyReasons() {
   Lock lk(&mutex_);
+  // An activation after an earlier clock sample would wrap the unsigned elapsed time.
+  const uint32_t now = xbot::service::system::getTimeMicros();
   uint16_t reasons = 0;
   uint32_t block_time = UINT32_MAX;
   for (auto& input : all_inputs_) {
     if (input.emergency_reason == 0) continue;
-    if (input.GetAndClearPendingEmergency()) {
+    if (input.emergency_pending) {
+      input.emergency_pending = false;
       reasons |= input.emergency_reason;
       block_time = 0;
-    } else if (input.IsActive() &&
-               TimeoutReached(input.ActiveDuration(now), input.emergency_delay_ms * 1'000, block_time)) {
+    } else if (input.active && TimeoutReached(now - input.active_since, input.emergency_delay_ms * 1'000, block_time)) {
       reasons |= input.emergency_reason;
     }
   }

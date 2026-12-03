@@ -23,7 +23,7 @@ class EmergencyService : public EmergencyServiceBase {
   }
 
   uint16_t GetEmergencyReasons();
-  uint32_t CheckInputs(uint32_t now);
+  uint32_t CheckInputs();
 
   void RequireService(ServiceExt* svc);
 

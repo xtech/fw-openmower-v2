@@ -20,14 +20,14 @@ void EmergencyService::OnStop() {
 }
 
 uint32_t EmergencyService::OnLoop(uint32_t now_micros, uint32_t) {
-  return etl::min(CheckInputs(now_micros), etl::min(CheckTimeouts(now_micros), CheckRequiredServices()));
+  return etl::min(CheckInputs(), etl::min(CheckTimeouts(now_micros), CheckRequiredServices()));
 }
 
-uint32_t EmergencyService::CheckInputs(uint32_t now) {
+uint32_t EmergencyService::CheckInputs() {
   constexpr uint16_t potential_reasons = EmergencyReason::STOP | EmergencyReason::LIFT |
                                          EmergencyReason::LIFT_MULTIPLE | EmergencyReason::COLLISION |
                                          EmergencyReason::COLLISION_MULTIPLE;
-  auto [reasons, block_time] = input_service.GetEmergencyReasons(now);
+  auto [reasons, block_time] = input_service.GetEmergencyReasons();
   UpdateEmergency(reasons, potential_reasons);
   return block_time;
 }

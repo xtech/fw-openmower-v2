@@ -2,6 +2,7 @@
 #define INPUT_SERVICE_HPP
 
 #include <etl/array.h>
+#include <etl/atomic.h>
 #include <etl/flat_map.h>
 #include <etl/string.h>
 #include <etl/utility.h>
@@ -35,9 +36,9 @@ class InputService : public InputServiceBase {
 
   static constexpr uint8_t MAX_REDUNDANCY_GROUPS = 4;
 
-  void OnInputChanged(Input& input, const bool active, const uint32_t duration);
+  bool UpdateInput(Input& input, bool active, uint32_t predate);
 
-  etl::pair<uint16_t, uint32_t> GetEmergencyReasons(uint32_t now);
+  etl::pair<uint16_t, uint32_t> GetEmergencyReasons();
 
   uint32_t GetPressDelay(bool long_press = false) {
     return (long_press ? LongPressTime.value : DebounceTime.value) * 1000;
@@ -70,6 +71,7 @@ class InputService : public InputServiceBase {
   void OnSimulatedInputsChanged(const uint64_t& new_value) override;
 
   bool SendInputEventHelper(Input& input, InputEventType type);
+  void OnInputChanged(Input& input, bool active, uint32_t duration);
   void SendStatus();
   ServiceSchedule tick_schedule_{*this, 200'000,
                                  XBOT_FUNCTION_FOR_METHOD(InputService, &InputService::SendStatus, this)};
