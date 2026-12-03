@@ -33,9 +33,10 @@ namespace {
  * string differs between panel models, so its rows only match the "FF FB" header.
  */
 struct HandshakeStep {
-  const uint8_t* expected;
-  uint8_t match_len;  ///< 0 = compare the whole frame
-  const uint8_t* response;
+  const uint8_t* expected;  ///< expected frame bytes, nullptr = match by match_id only
+  uint8_t expected_len;     ///< length of the expected frame
+  uint16_t match_id;        ///< if != 0: match any frame with this id (needed where models differ)
+  const uint8_t* response;  ///< nullptr = built per attempt (PanelConfig, marker byte)
   uint8_t response_len;
   bool completes;  ///< this answer ends the handshake
 };
@@ -85,16 +86,25 @@ constexpr uint16_t DebugBitForFrame(const FrameId id) {
 }
 
 constexpr uint8_t kPing[] = {0x55, 0xAA, 0x03, 0x40, 0x01, 0x00, 0x43};
-constexpr uint8_t kVersionHeader[] = {0x55, 0xAA, 0x1B, 0xFF, 0xFB};
 constexpr uint8_t kExpectLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
 constexpr uint8_t kExpectLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
-constexpr uint8_t kExpectConfig[] = {0x55, 0xAA, 0x03, 0xFF, 0xFD, 0x06, 0x04};
 
 constexpr uint8_t kReplyLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
 constexpr uint8_t kReplyLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
-constexpr uint8_t kReplyConfig[] = {0x55, 0xAA, 0x05, 0xFF, 0xFD, 0x06, 0x50, 0x20, 0x76};
 constexpr uint8_t kReplyVersion[] = {0x55, 0xAA, 0x02, 0xFF, 0xFB, 0xFB};
 constexpr uint8_t kReplyDone[] = {0x55, 0xAA, 0x02, 0x00, 0x00, 0x01};
+
+/**
+ * @brief Marker byte the panel expects in the PanelConfig (FF FD) frame.
+ *
+ * Model specific, and it is not just a sanity check: the panel firmware compares the byte against
+ * its own constant and enables parts of its display with it. 6 on a C500A (RM EC4), 3 on an SA
+ * (RM ECOW) - without 3 the SA panel never refreshes its LEDs (its refresh task checks the flag the
+ * compare sets). Both values are therefore sent on every handshake: a panel ignores the marker it
+ * does not expect, so the wrong one is harmless.
+ */
+constexpr uint8_t kConfigMarkers[] = {0x06, 0x03};
+constexpr size_t kConfigMarkerCount = sizeof(kConfigMarkers) / sizeof(kConfigMarkers[0]);
 
 // TODO(RE) measured: every handshake step has to be answered. Leaving one out makes the panel
 // repeat that step forever - without the ping answer the ping simply comes again every ~2 s, and
@@ -105,12 +115,14 @@ constexpr uint8_t kReplyDone[] = {0x55, 0xAA, 0x02, 0x00, 0x00, 0x01};
 // with FF/FA in our captures - which looks like its error path (robot-interface noted "after some
 // kind of error, leds went off"). So the handshake is completed by the version ack instead.
 constexpr HandshakeStep kHandshake[] = {
-    {kPing, 0, kReplyLink1, sizeof(kReplyLink1), false},
-    {kExpectLink1, 0, kReplyLink2, sizeof(kReplyLink2), false},
-    {kExpectLink2, 0, kReplyConfig, sizeof(kReplyConfig), false},
-    {kExpectConfig, 0, kReplyVersion, sizeof(kReplyVersion), false},
-    {kVersionHeader, sizeof(kVersionHeader), kReplyVersion, sizeof(kReplyVersion), false},
-    {kVersionHeader, sizeof(kVersionHeader), kReplyDone, sizeof(kReplyDone), true},
+    {kPing, sizeof(kPing), 0, kReplyLink1, sizeof(kReplyLink1), false},
+    {kExpectLink1, sizeof(kExpectLink1), 0, kReplyLink2, sizeof(kReplyLink2), false},
+    // The PanelConfig answer is built per attempt (the marker byte differs per model).
+    {kExpectLink2, sizeof(kExpectLink2), 0, nullptr, 0, false},
+    // PanelConfig and version are matched by id: their length byte and payload differ per model.
+    {nullptr, 0, 0xFFFD, kReplyVersion, sizeof(kReplyVersion), false},
+    {nullptr, 0, 0xFFFB, kReplyVersion, sizeof(kReplyVersion), false},
+    {nullptr, 0, 0xFFFB, kReplyDone, sizeof(kReplyDone), true},
 };
 constexpr size_t kHandshakeSteps = sizeof(kHandshake) / sizeof(kHandshake[0]);
 static_assert(kHandshakeSteps <= 8, "handshake_sent_mask_ is a uint8_t");
@@ -128,29 +140,6 @@ constexpr uint8_t LED_OFF = 0x00;
 constexpr uint8_t LED_ON = 0x10;
 constexpr uint8_t LED_BLINK_SLOW = 0x20;  // 500 ms
 constexpr uint8_t LED_BLINK_FAST = 0x21;  // 250 ms
-
-/// LEDs we drive. The frame carries one more code (index 18, the "rear" LED of other panel models).
-constexpr size_t LED_COUNT = 18;
-constexpr uint8_t LED_FRAME_LEN = 0x15;  ///< payload length: 50 8E + 19 LED codes
-
-// LED positions inside the LED frame (one code per LED). Order verified on a C500A by lighting
-// single positions and groups: 0 = the lamp that blinks for "mower lifted", 3 = the charging lamp,
-// 4..7 = 2/4/6/8 HR, 8/9/10 = S1/S2/LOCK, 11..17 = MON..SUN.
-// Note: this is *not* the numbering of the OM protocol's LedId (see kPinByLedNum[] in the C500
-// panel firmware), that one was made for the OM protocol and differs from the OEM frame order.
-// The day and hour LEDs are no day/hour lamps in the original firmware: the 7 weekday LEDs are a
-// battery bar and the 4 HR LEDs a GPS bar.
-constexpr uint8_t POS_LIFTED = 0;          ///< "mower lifted / emergency" lamp
-constexpr uint8_t POS_POOR_GPS = 1;        ///< "poor GPS" lamp (physical label WIRE)
-constexpr uint8_t POS_BATTERY_LOW = 2;     ///< "battery low" lamp (physical label BAT)
-constexpr uint8_t POS_CHARGE = 3;          ///< charging lamp
-constexpr uint8_t POS_GPS_BAR_1 = 4;       ///< 4-segment GPS bar, segment 1 (physical 2HR)
-constexpr uint8_t POS_GPS_BAR_4 = 7;       ///< 4-segment GPS bar, segment 4 (physical 8HR)
-constexpr uint8_t POS_S1 = 8;              ///< S1 = autonomous mowing
-constexpr uint8_t POS_S2 = 9;              ///< S2 = docking / undocking
-constexpr uint8_t POS_LOCK = 10;           ///< lock lamp
-constexpr uint8_t POS_BATTERY_BAR_1 = 11;  ///< 7-segment battery bar, segment 1 (physical MON)
-constexpr uint8_t POS_BATTERY_BAR_7 = 17;  ///< 7-segment battery bar, segment 7 (physical SUN)
 
 /**
  * @brief Fill a bar of LEDs, one segment per step.
@@ -170,11 +159,24 @@ void FillBar(uint8_t* codes, uint8_t first, uint8_t last, uint8_t segments, floa
   }
 }
 
+/// @brief Fill a bar of the panel model; a bar the model does not have is skipped.
+void FillPanelBar(uint8_t* codes, const uint8_t first, const uint8_t last, const float value) {
+  if (first == OEMPanelModel::NO_POS || last == OEMPanelModel::NO_POS) return;
+  const uint8_t segments = static_cast<uint8_t>((first > last) ? (first - last + 1) : (last - first + 1));
+  FillBar(codes, first, last, segments, value);
+}
+
+/// @brief Set one LED code; positions the panel model does not have are ignored.
+void SetLed(uint8_t* codes, const uint8_t pos, const uint8_t code) {
+  if (pos == OEMPanelModel::NO_POS) return;
+  codes[pos] = code;
+}
+
 /**
  * @brief TODO(RE) LED position walk.
  *
- * Lights one LED position at a time (1.5 s each, position 0..17) and logs it, so the physical
- * assignment can be written down on an unknown panel. Verified for the C500A, so it is off.
+ * Lights one LED position at a time (1.5 s each) and logs it, so the physical assignment can be
+ * written down on an unknown panel. Verified for the C500A, so it is off.
  */
 constexpr bool kLedPositionWalk = false;
 
@@ -185,24 +187,7 @@ constexpr bool kLedPositionWalk = false;
 //   50 63 = live key states: the panel reads the 13 key GPIOs and answers with one byte per key
 //           (0x00 released, 0x01/0x03 pressed, see the debounce in the panel firmware).
 // So 50 63 is the one to poll - 50 62 requests only ever returned zeros.
-constexpr uint8_t kButtonRequest[] = {0x55, 0xAA, 0x02, 0x50, 0x63, 0xB4};
 constexpr uint8_t kStatusFrame[] = {0x55, 0xAA, 0x05, 0x50, 0x84, 0x00, 0xFF, 0x01, 0xD8};
-
-/**
- * @brief Logical button id per position in the panel's key frame (50 62 / 50 63).
- *
- * Measured on a C500A by pressing all 12 keys: 0 CLK, 1 S1, 2 S2, 3 LOCK, 4 OK, 5 MON, 6 TUE,
- * 7 WED, 8 THU, 9 FRI, 10 SAT, 11 SUN. Position 12 is unused.
- * The ids are the same ones the OM panels use (see YFCoverUIButton), so a single ROS input
- * configuration works for both protocols. HOME and PLAY do not appear in the frame - on the OEM
- * panels they are wired directly to the carrier board (GPIO).
- */
-constexpr YFCoverUIButton kButtonIdByPos[] = {
-    YFCoverUIButton::CLK, YFCoverUIButton::S1,  YFCoverUIButton::S2,   YFCoverUIButton::LOCK, YFCoverUIButton::OK,
-    YFCoverUIButton::MON, YFCoverUIButton::TUE, YFCoverUIButton::WED,  YFCoverUIButton::THU,  YFCoverUIButton::FRI,
-    YFCoverUIButton::SAT, YFCoverUIButton::SUN, YFCoverUIButton::NONE,
-};
-constexpr size_t kButtonPositions = sizeof(kButtonIdByPos) / sizeof(kButtonIdByPos[0]);
 
 }  // namespace
 
@@ -216,6 +201,8 @@ void YFCoverUIOEMProtocol::Reset() {
   handshake_done_ = false;
   open_ = false;
   info_[0] = '\0';
+  // The model stays: it is only ever replaced by a version frame of the panel in use.
+  model_reported_ = false;
   for (bool& pressed : last_buttons_) pressed = false;
   cycle_started_ = false;
   last_cycle_ms_ = 0;
@@ -232,7 +219,10 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
   // --- Report frames of a panel we do not understand (rate limited) -------------------------
   // A panel that speaks a different dialect still frames with 55 AA, so the parser hands us its
   // frames; they end up here as "unknown id". Reporting the head bytes helps to identify it.
-  if (unknown_pending_ && ElapsedMs(now_ms, last_unknown_log_ms_, UNKNOWN_LOG_MS)) {
+  // While the model is known such frames are only expected noise (e.g. the SA's periodic 50 00),
+  // so they are only reported with the Debug::Unknown bit set.
+  if (unknown_pending_ && (model_ == nullptr || DebugEnabled(Debug::Unknown)) &&
+      ElapsedMs(now_ms, last_unknown_log_ms_, UNKNOWN_LOG_MS)) {
     unknown_pending_ = false;
     last_unknown_log_ms_ = now_ms;
     char line[UNKNOWN_HEAD_BYTES * 3 + 1];
@@ -254,8 +244,19 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
     ULOG_INFO("YFUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
   }
 
-  // The mainboard only talks to a panel that finished its handshake.
+  // The mainboard only talks to a panel that finished its handshake, and only if its model is
+  // known: LED and key frames are model specific.
   if (!open_) return;
+  // A model we could not identify (no version frame, e.g. the panel was already linked when we
+  // started): keep polling the key frames of every known model, the answer identifies the panel.
+  if (model_ == nullptr) {
+    if (!model_reported_) {
+      model_reported_ = true;
+      ULOG_WARNING("YFUI OEM: unknown panel model \"%s\", LEDs stay off until it is identified", info_);
+    }
+    SendKeyRequest();
+    return;
+  }
 
   if (!cycle_started_) {
     cycle_started_ = true;
@@ -266,44 +267,74 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
 
   if (kLedPositionWalk) {
     // TODO(RE): light one LED position after the other (1.5 s each) so the physical assignment can
-    // be written down; switch this off once the positions are verified.
+    // be written down; switch this off once the positions are verified. Every round starts with a
+    // "all on" marker (2 slots = 3 s) so the first position can be recognised.
     if (walk_start_ms_ == 0) walk_start_ms_ = now_ms;
-    const size_t pos = ((now_ms - walk_start_ms_) / 1500U) % LED_COUNT;
-    if (pos != walk_position_) {
-      walk_position_ = pos;
-      ULOG_INFO("YFUI OEM: LED position walk %u", (unsigned)pos);
+    constexpr size_t MARKER_SLOTS = 2;
+    const size_t slots = model_->led_count + MARKER_SLOTS;
+    const size_t slot = ((now_ms - walk_start_ms_) / 1500U) % slots;
+    if (slot != walk_position_) {
+      walk_position_ = slot;
+      if (slot < MARKER_SLOTS) {
+        ULOG_INFO("YFUI OEM: LED walk: all on");
+      } else {
+        ULOG_INFO("YFUI OEM: LED walk position %u of %u", (unsigned)(slot - MARKER_SLOTS), (unsigned)model_->led_count);
+      }
     }
-    for (size_t i = 0; i < LED_COUNT; i++) led_codes_[i] = (i == pos) ? LED_ON : LED_OFF;
+    const size_t pos = (slot < MARKER_SLOTS) ? model_->led_count : (slot - MARKER_SLOTS);
+    for (size_t i = 0; i < model_->led_count; i++) {
+      led_codes_[i] = (slot < MARKER_SLOTS || i == pos) ? LED_ON : LED_OFF;
+    }
   } else {
     BuildLedCodes(status);
   }
   SendLedFrame(led_codes_);
 
-  Send(kButtonRequest, sizeof(kButtonRequest));
+  SendKeyRequest();
   if ((cycle_count_++ & 1U) == 0U) Send(kStatusFrame, sizeof(kStatusFrame));
 }
 
+void YFCoverUIOEMProtocol::SendKeyRequest() {
+  if (model_ != nullptr) {
+    SendFrameWithId(model_->key_request_id);
+    return;
+  }
+  // Model unknown: ask every known model, a panel that understands one of them answers it.
+  for (const OEMPanelModel& model : OEM_MODELS) SendFrameWithId(model.key_request_id);
+}
+
+void YFCoverUIOEMProtocol::SendFrameWithId(const uint16_t id) {
+  if (id == 0) return;
+  tx_frame_[0] = SYNC0;
+  tx_frame_[1] = SYNC1;
+  tx_frame_[2] = 0x02;
+  tx_frame_[3] = static_cast<uint8_t>(id >> 8);
+  tx_frame_[4] = static_cast<uint8_t>(id & 0xFFU);
+  tx_frame_[5] = Checksum(tx_frame_, 5);
+  Send(tx_frame_, 6);
+}
+
 void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
+  if (model_ == nullptr) return;
+  const OEMPanelModel& m = *model_;
   for (uint8_t& code : led_codes_) code = LED_OFF;
 
   // ---- Battery / charging ----
   // Charging lamp: fast blink = high current, slow blink = trickle, on = charged/docked
   if (status.adapter_volts > 20.0f) {  // docked (adapter present)
     if (status.charge_current > 0.5f) {
-      led_codes_[POS_CHARGE] = LED_BLINK_FAST;
+      SetLed(led_codes_, m.pos_charge, LED_BLINK_FAST);
     } else if (status.charge_current > 0.05f) {
-      led_codes_[POS_CHARGE] = LED_BLINK_SLOW;
+      SetLed(led_codes_, m.pos_charge, LED_BLINK_SLOW);
     } else {
-      led_codes_[POS_CHARGE] = LED_ON;  // charged
+      SetLed(led_codes_, m.pos_charge, LED_ON);  // charged
     }
   }
 
-  // "Battery low" lamp and the 7-segment battery bar (physical MON..SUN LEDs)
+  // "Battery low" lamp and the battery bar (physical MON..SUN on a C500A)
   const bool battery_known = status.battery_pct >= 0.0f;
-  led_codes_[POS_BATTERY_LOW] = (battery_known && status.battery_pct < 0.20f) ? LED_ON : LED_OFF;
-  if (battery_known) {
-    FillBar(led_codes_, POS_BATTERY_BAR_1, POS_BATTERY_BAR_7, 7, status.battery_pct);
-  }
+  SetLed(led_codes_, m.pos_battery_low, (battery_known && status.battery_pct < 0.20f) ? LED_ON : LED_OFF);
+  if (battery_known) FillPanelBar(led_codes_, m.battery_bar_first, m.battery_bar_last, status.battery_pct);
 
   // ---- High-level state ----
   constexpr uint8_t SUBSTATE_SHIFT = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_SHIFT);
@@ -313,30 +344,30 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
   const auto sub_state = static_cast<HighLevelStatus>((status.high_level >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
   const bool docked = (main_state == HighLevelStatus::IDLE);
 
-  // ---- GPS quality and the 4-segment GPS bar (physical 2/4/6/8HR LEDs) ----
+  // ---- GPS quality and the 4-segment GPS bar (physical 2/4/6/8 HR or 4H..10H) ----
   // gps_quality is a 0.0-1.0 fraction (negative = no fix). The bar is only dark while docked,
   // otherwise it shows the reception and blinks while it is bad, so it is never silently off.
   // TODO(RE): a blinking lamp for "no fix" is a guess, the original pattern is unknown.
   if (docked) {
-    FillBar(led_codes_, POS_GPS_BAR_1, POS_GPS_BAR_4, 4, 0.0f);
+    FillPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, 0.0f);
   } else if (status.gps_quality < 0.25f) {
-    FillBar(led_codes_, POS_GPS_BAR_1, POS_GPS_BAR_4, 4, 0.0f);
-    led_codes_[POS_POOR_GPS] = LED_BLINK_FAST;
+    FillPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, 0.0f);
+    SetLed(led_codes_, m.pos_poor_gps, LED_BLINK_FAST);
   } else {
-    FillBar(led_codes_, POS_GPS_BAR_1, POS_GPS_BAR_4, 4, status.gps_quality);
+    FillPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, status.gps_quality);
   }
 
   // ---- S1 / S2 mode lamps ----
   if (main_state == HighLevelStatus::AUTONOMOUS && sub_state == HighLevelStatus::SUBSTATE_1) {
-    led_codes_[POS_S1] = LED_ON;  // mowing
+    SetLed(led_codes_, m.pos_s1, LED_ON);  // mowing
   } else if (main_state == HighLevelStatus::AUTONOMOUS) {
-    led_codes_[POS_S1] = LED_BLINK_SLOW;  // autonomous, not mowing (e.g. navigating)
+    SetLed(led_codes_, m.pos_s1, LED_BLINK_SLOW);  // autonomous, not mowing (e.g. navigating)
   }
   if (main_state == HighLevelStatus::AUTONOMOUS &&
       (sub_state == HighLevelStatus::SUBSTATE_2 || sub_state == HighLevelStatus::SUBSTATE_3)) {
-    led_codes_[POS_S2] = LED_ON;  // docking / undocking
+    SetLed(led_codes_, m.pos_s2, LED_ON);  // docking / undocking
   } else if (main_state == HighLevelStatus::RECORDING) {
-    led_codes_[POS_S2] = LED_BLINK_SLOW;  // recording a map
+    SetLed(led_codes_, m.pos_s2, LED_BLINK_SLOW);  // recording a map
   }
 
   // ---- Emergency ----
@@ -346,27 +377,27 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
   const bool condition_active = (reasons & (EmergencyReason::STOP | EmergencyReason::LIFT |
                                             EmergencyReason::LIFT_MULTIPLE | EmergencyReason::COLLISION)) != 0;
   if (condition_active) {
-    led_codes_[POS_LIFTED] = LED_BLINK_FAST;  // condition present (e.g. wheel tilted)
+    SetLed(led_codes_, m.pos_lifted, LED_BLINK_FAST);  // condition present (e.g. wheel tilted)
   } else if (reasons & EmergencyReason::LATCH) {
-    led_codes_[POS_LIFTED] = LED_ON;  // latched, condition cleared, awaiting reset
+    SetLed(led_codes_, m.pos_lifted, LED_ON);  // latched, condition cleared, awaiting reset
   }
 }
 
 void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
-  constexpr uint16_t id = static_cast<uint16_t>(FrameId::Leds);
+  if (model_ == nullptr) return;
+  const size_t count = (model_->led_count < MAX_LEDS) ? model_->led_count : MAX_LEDS;
   tx_frame_[0] = SYNC0;
   tx_frame_[1] = SYNC1;
-  tx_frame_[2] = LED_FRAME_LEN;
-  tx_frame_[3] = static_cast<uint8_t>(id >> 8);
-  tx_frame_[4] = static_cast<uint8_t>(id & 0xFF);
-  for (size_t i = 0; i < LED_COUNT; i++) tx_frame_[5 + i] = codes[i];
-  tx_frame_[5 + LED_COUNT] = 0x00;  // index 18 = "rear" LED, kept off (not used on a C500)
-  const size_t len = 5 + LED_COUNT + 1 + 1;
+  tx_frame_[2] = static_cast<uint8_t>(count + 2U);  // payload = id (2 bytes) + codes
+  tx_frame_[3] = static_cast<uint8_t>(model_->led_frame_id >> 8);
+  tx_frame_[4] = static_cast<uint8_t>(model_->led_frame_id & 0xFFU);
+  for (size_t i = 0; i < count; i++) tx_frame_[5 + i] = codes[i];
+  const size_t len = 5 + count + 1;
   tx_frame_[len - 1] = Checksum(tx_frame_, len - 1U);
 
   // Only log the frame when its content changes, 100 ms frames would flood the log.
   uint8_t content = 0;
-  for (size_t i = 0; i < LED_COUNT; i++) content ^= codes[i];
+  for (size_t i = 0; i < count; i++) content ^= codes[i];
   if (content != last_led_code_) {
     last_led_code_ = content;
     if (DebugEnabled(Debug::Leds) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
@@ -472,6 +503,20 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     LogFrame("RX", frame, len);
   }
 
+  // Key frames are model specific (see OEMPanelModel), so they are checked before the switch.
+  // They also mean the panel has finished its handshake (now or in an earlier attempt).
+  bool key_from_events = false;
+  if (IsKeyFrame(static_cast<uint16_t>(id), key_from_events)) {
+    if (!handshake_done_) {
+      handshake_done_ = true;
+      open_ = true;
+      unknown_pending_ = false;
+      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake already done (key frame received)");
+    }
+    DecodeButtons(payload + 2, payload_len - 2, key_from_events);
+    return;
+  }
+
   switch (id) {
     // Handshake frames are answered by TryHandshakeReply() below - they are no "unknown" frames.
     case FrameId::Ping:
@@ -489,19 +534,6 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
       }
       break;
 
-    // Key frames mean the panel has finished its handshake (now or in an earlier attempt).
-    // KeyEvents carries the panel's key events, KeyStates the live states (see kButtonRequest).
-    case FrameId::KeyEvents:
-    case FrameId::KeyStates:
-      if (!handshake_done_) {
-        handshake_done_ = true;
-        open_ = true;
-        unknown_pending_ = false;
-        if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake already done (key frame received)");
-      }
-      DecodeButtons(payload + 2, payload_len - 2, id == FrameId::KeyEvents);
-      return;
-
     // Known frames that need no handling here.
     case FrameId::Leds:       // mainboard -> panel, we never receive it
     case FrameId::Status:     // the panel's answer to our status frame
@@ -517,6 +549,33 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   if (!handshake_done_) TryHandshakeReply(frame, len);
 }
 
+bool YFCoverUIOEMProtocol::IsKeyFrame(const uint16_t id, bool& from_events) {
+  if (model_ == nullptr) {
+    // No version frame seen (e.g. the panel was already linked when we started): the key frame id
+    // tells us the model, because it differs between the panels.
+    if (id == 0) return false;
+    for (const OEMPanelModel& model : OEM_MODELS) {
+      if ((model.key_answer_id != 0 && id == model.key_answer_id) ||
+          (model.key_event_id != 0 && id == model.key_event_id)) {
+        model_ = &model;
+        model_reported_ = true;
+        ULOG_INFO("YFUI OEM: panel model %s (from key frame 0x%04X)", model.name, (unsigned)id);
+        break;
+      }
+    }
+    if (model_ == nullptr) return false;
+  }
+  if (model_->key_answer_id != 0 && id == model_->key_answer_id) {
+    from_events = false;
+    return true;
+  }
+  if (model_->key_event_id != 0 && id == model_->key_event_id) {
+    from_events = true;
+    return true;
+  }
+  return false;
+}
+
 void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len) {
   unknown_head_len_ = static_cast<uint8_t>((len < UNKNOWN_HEAD_BYTES) ? len : UNKNOWN_HEAD_BYTES);
   memcpy(unknown_head_, frame, unknown_head_len_);
@@ -524,14 +583,15 @@ void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len
 }
 
 void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, const bool from_events) {
+  if (model_ == nullptr) return;
   const Debug source = from_events ? Debug::KeyEvents : Debug::KeyStates;
-  for (size_t pos = 0; pos < len && pos < kButtonPositions; pos++) {
+  for (size_t pos = 0; pos < len && pos < model_->key_count && pos < MAX_KEYS; pos++) {
     // The keys are active low: 0x00 = pressed, 0x01 = released (measured on a C500A).
     const bool pressed = (states[pos] == 0x00);
     if (pressed == last_buttons_[pos]) continue;
     last_buttons_[pos] = pressed;
 
-    const YFCoverUIButton id = kButtonIdByPos[pos];
+    const YFCoverUIButton id = model_->keys[pos];
     if (DebugEnabled(source) || DebugEnabled(Debug::Frames)) {
       ULOG_INFO("YFUI OEM: key pos %u (%s) value 0x%02X %s", (unsigned)pos, YFCoverUIButtonToString(id),
                 (unsigned)states[pos], pressed ? "pressed" : "released");
@@ -545,25 +605,43 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
 void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
   for (size_t i = 0; i < kHandshakeSteps; i++) {
     const HandshakeStep& step = kHandshake[i];
-    const size_t cmp = (step.match_len != 0) ? step.match_len : len;
-    if (cmp > len || memcmp(frame, step.expected, cmp) != 0) continue;
+    if (step.match_id != 0) {
+      // Matched by id only, so the model specific length byte and payload do not matter.
+      if (len < 5 || GetFrameId(frame + 3) != static_cast<FrameId>(step.match_id)) continue;
+    } else {
+      if (len != step.expected_len || memcmp(frame, step.expected, step.expected_len) != 0) continue;
+    }
 
-    // The panel restarts its handshake whenever an answer did not arrive in time, so a repeated
-    // first frame means "new attempt": forget the answers of the previous one.
+    // The panel restarts its handshake whenever an answer did not arrive in time (or was not
+    // accepted), so a repeated first frame means "new attempt": forget the answers of the previous
+    // one.
     if (i == 0 && handshake_sent_mask_ != 0) {
-      ULOG_INFO("YFUI OEM: panel restarted the handshake, answering again");
       handshake_sent_mask_ = 0;
+      ULOG_INFO("YFUI OEM: panel restarted the handshake, answering again");
     }
     if (handshake_sent_mask_ & (1U << i)) continue;  // already answered in this attempt
 
     handshake_sent_mask_ |= static_cast<uint8_t>(1U << i);
 
-    const FrameId reply_id = GetFrameId(step.response + 3);
-    const uint16_t bit = DebugBitForFrame(reply_id);
-    if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
-      LogFrame("TX", step.response, step.response_len);
+    // The PanelConfig frame carries a model specific marker byte, so one frame per known marker is
+    // sent (see kConfigMarkers).
+    uint8_t config_frame[9] = {SYNC0, SYNC1, 0x05, 0xFF, 0xFD, 0x00, 0x50, 0x20, 0x00};
+    const size_t sent = (step.response != nullptr) ? 1U : kConfigMarkerCount;
+
+    for (size_t n = 0; n < sent; n++) {
+      config_frame[5] = kConfigMarkers[n];
+      config_frame[8] = Checksum(config_frame, 8);
+
+      const uint8_t* response = (step.response != nullptr) ? step.response : config_frame;
+      const size_t response_len = (step.response != nullptr) ? step.response_len : sizeof(config_frame);
+
+      const FrameId reply_id = GetFrameId(response + 3);
+      const uint16_t bit = DebugBitForFrame(reply_id);
+      if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
+        LogFrame("TX", response, response_len);
+      }
+      Send(response, response_len);
     }
-    Send(step.response, step.response_len);
 
     if (step.completes) {
       handshake_done_ = true;
@@ -584,6 +662,18 @@ void YFCoverUIOEMProtocol::StoreInfo(const uint8_t* payload, size_t len) {
     info_[i] = (c >= 0x20 && c < 0x7F) ? c : '.';
   }
   info_[n] = '\0';
+
+  // The version string identifies the panel, so this also picks the LED/key layout to use.
+  model_ = OEMPanelModelForVersion(info_);
+  if (!model_reported_) {
+    model_reported_ = true;
+    if (model_ != nullptr) {
+      ULOG_INFO("YFUI OEM: panel model %s (\"%s\")", model_->name, info_);
+    } else {
+      // Reported again by Tick(); without a model there is no LED or key traffic.
+      ULOG_WARNING("YFUI OEM: unknown panel model \"%s\"", info_);
+    }
+  }
 }
 
 }  // namespace xbot::driver::ui

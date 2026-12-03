@@ -86,14 +86,14 @@ enum class Debug : uint16_t {
 /**
  * @brief Button ids reported by the panels.
  *
- * The values are the ids on the wire and identical for the OM and the OEM protocol, so a single
- * input configuration works for both. In the input config a button may also be given by name
- * ("button_id: ok"), see YFCoverUIButtonFromName().
+ * The values are the logical button ids, not wire values: each protocol maps the positions of its
+ * key frames onto them (see the OEM model descriptors). In the input config a button may also be
+ * given by name ("button_id: ok"), see YFCoverUIButtonFromName().
  */
 enum class YFCoverUIButton : uint8_t {
   NONE = 0,  ///< no button, used for unused frame positions
   CLK = 1,
-  HOME = 2,  ///< OM panels report it, OEM panels wire this key straight to the carrier board
+  HOME = 2,  ///< OM panels report it, OEM panels wires this key straight to the carrier board
   PLAY = 3,  ///< like HOME
   S1 = 4,
   S2 = 5,
@@ -106,6 +106,11 @@ enum class YFCoverUIButton : uint8_t {
   FRI = 12,
   SAT = 13,
   SUN = 14,
+  H4 = 15,     ///< "4 h" duration key (SA panels)
+  H6 = 16,     ///< "6 h" duration key
+  H8 = 17,     ///< "8 h" duration key
+  H10 = 18,    ///< "10 h" duration key
+  SETUP = 19,  ///< pairing / WLAN key ("WiFi" on SA panels, "Setup" in our configs)
 };
 
 namespace detail {
@@ -117,11 +122,13 @@ struct ButtonName {
 };
 
 inline constexpr ButtonName BUTTON_NAMES[] = {
-    {"clk", YFCoverUIButton::CLK}, {"home", YFCoverUIButton::HOME}, {"play", YFCoverUIButton::PLAY},
-    {"s1", YFCoverUIButton::S1},   {"s2", YFCoverUIButton::S2},     {"lock", YFCoverUIButton::LOCK},
-    {"ok", YFCoverUIButton::OK},   {"mon", YFCoverUIButton::MON},   {"tue", YFCoverUIButton::TUE},
-    {"wed", YFCoverUIButton::WED}, {"thu", YFCoverUIButton::THU},   {"fri", YFCoverUIButton::FRI},
-    {"sat", YFCoverUIButton::SAT}, {"sun", YFCoverUIButton::SUN},
+    {"clk", YFCoverUIButton::CLK},     {"home", YFCoverUIButton::HOME}, {"play", YFCoverUIButton::PLAY},
+    {"s1", YFCoverUIButton::S1},       {"s2", YFCoverUIButton::S2},     {"lock", YFCoverUIButton::LOCK},
+    {"ok", YFCoverUIButton::OK},       {"mon", YFCoverUIButton::MON},   {"tue", YFCoverUIButton::TUE},
+    {"wed", YFCoverUIButton::WED},     {"thu", YFCoverUIButton::THU},   {"fri", YFCoverUIButton::FRI},
+    {"sat", YFCoverUIButton::SAT},     {"sun", YFCoverUIButton::SUN},   {"h4", YFCoverUIButton::H4},
+    {"h6", YFCoverUIButton::H6},       {"h8", YFCoverUIButton::H8},     {"h10", YFCoverUIButton::H10},
+    {"setup", YFCoverUIButton::SETUP},
 };
 
 }  // namespace detail
