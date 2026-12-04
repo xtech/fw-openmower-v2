@@ -340,6 +340,9 @@ void YFCoverUI::RestartDetection() {
 }
 
 void YFCoverUI::ThreadFunc() {
+  // Registry name, so the stack watermark report shows "YFCoverUI" instead of "noname".
+  chRegSetThreadName("YFCoverUI");
+
   // Start of the observation window for the "no panel link" report (see the check further down).
   const systime_t probe_start = chVTGetSystemTimeX();
 
