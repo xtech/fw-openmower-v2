@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "ulog_rate_limit.hpp"
 #include "yf_cover_ui_led_state.hpp"
 
 namespace xbot::driver::ui {
@@ -29,6 +30,29 @@ namespace xbot::driver::ui {
 namespace {
 
 // ---- Protocol constants ----------------------------------------------------------------------
+
+// Guards for the model descriptors: their LED and key counts have to fit the buffers the protocol
+// sizes with MAX_LEDS / MAX_KEYS, otherwise SendLedFrame() would clamp a model silently.
+constexpr uint8_t MaxModelLeds() {
+  uint8_t max = 0;
+  for (const OEMPanelModel& model : OEM_MODELS) {
+    max = (model.led_count > max) ? model.led_count : max;
+  }
+  return max;
+}
+
+constexpr uint8_t MaxModelKeys() {
+  uint8_t max = 0;
+  for (const OEMPanelModel& model : OEM_MODELS) {
+    max = (model.key_count > max) ? model.key_count : max;
+  }
+  return max;
+}
+
+static_assert(MaxModelLeds() <= YFCoverUIOEMProtocol::MAX_LEDS,
+              "a panel model has more LED codes than YFCoverUIOEMProtocol::MAX_LEDS");
+static_assert(MaxModelKeys() <= YFCoverUIOEMProtocol::MAX_KEYS,
+              "a panel model has more key positions than YFCoverUIOEMProtocol::MAX_KEYS");
 
 constexpr uint32_t PANEL_TIMEOUT_MS = 3000;
 
@@ -73,14 +97,20 @@ void SetLed(uint8_t* codes, const uint8_t pos, const uint8_t code) {
   codes[pos] = code;
 }
 
-/// @return the LED frame code of a lamp mode (see the code table above).
+/// The wire code of a lamp mode, indexed by LedMode (see the code table above). The index is the
+/// enum value, so the table has to list every mode in enum order - see the static_assert.
+constexpr uint8_t LED_MODE_CODES[] = {
+    LED_OFF,         // LedMode::Off
+    LED_ON,          // LedMode::On
+    LED_BLINK_SLOW,  // LedMode::BlinkSlow
+    LED_BLINK_FAST,  // LedMode::BlinkFast
+};
+static_assert(sizeof(LED_MODE_CODES) == static_cast<size_t>(LedMode::BlinkFast) + 1U,
+              "LED_MODE_CODES must have one entry per LedMode");
+
+/// @return the LED frame code of a lamp mode.
 constexpr uint8_t CodeFor(const LedMode mode) {
-  switch (mode) {
-    case LedMode::On: return LED_ON;
-    case LedMode::BlinkSlow: return LED_BLINK_SLOW;
-    case LedMode::BlinkFast: return LED_BLINK_FAST;
-    default: return LED_OFF;
-  }
+  return LED_MODE_CODES[static_cast<size_t>(mode)];
 }
 
 /// @brief Write one segment (0 = first) of the model's GPS bar; models without a bar ignore it.
@@ -90,22 +120,13 @@ void SetBarSegment(uint8_t* codes, const OEMPanelModel& m, const uint8_t index, 
   codes[m.gps_bar_first + step * index] = code;
 }
 
-/**
- * @brief TODO(RE) LED position walk.
- *
- * Lights one LED position at a time (1.5 s each) and logs it, so the physical assignment can be
- * written down on an unknown panel. Verified for the C500A, so it is off.
- */
-constexpr bool kLedPositionWalk = false;
-
-// Button poll. Two 13-byte frames exist in the panel firmware:
-//   50 62 = "key event" buffer, only sent by the panel itself when a key state changes (and only
-//           once its link state machine reached state 6); a 50 62 request makes it dump that
-//           buffer, which stays 0x00 until such an event was recorded.
-//   50 63 = live key states: the panel reads the 13 key GPIOs and answers with one byte per key
-//           (0x00 released, 0x01/0x03 pressed, see the debounce in the panel firmware).
-// So 50 63 is the one to poll - 50 62 requests only ever returned zeros.
-constexpr uint8_t kStatusFrame[] = {0x55, 0xAA, 0x05, 0x50, 0x84, 0x00, 0xFF, 0x01, 0xD8};
+/// The cyclic status frame (id 50 84), sent every second cycle (~200 ms, see CYCLE_MS).
+///
+/// The payload 00 FF 01 is replayed from the original mainboard: what it means is unknown, and so is
+/// whether the panel needs it at all. The panel answers the frame with one constant byte, which is
+/// ignored (see HandleFrame).
+constexpr uint8_t kStatusPayload[] = {0x00, 0xFF, 0x01};
+constexpr OEMFrameBytes<sizeof(kStatusPayload)> kStatusFrame{OEMWireIdOf(OEMFrame::Status), kStatusPayload};
 
 }  // namespace
 
@@ -125,32 +146,10 @@ void YFCoverUIOEMProtocol::Reset() {
   last_cycle_ms_ = 0;
   cycle_count_ = 0;
   led_logged_ = false;
-  walk_position_ = static_cast<size_t>(-1);
-  walk_start_ms_ = 0;
-  unknown_head_len_ = 0;
-  unknown_pending_ = false;
-  last_unknown_log_ms_ = 0;
+  last_unknown_log_ticks_ = 0;
 }
 
 void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) {
-  // --- Report frames of a panel we do not understand (rate limited) -------------------------
-  // A panel that speaks a different dialect still frames with 55 AA, so the parser hands us its
-  // frames; they end up here as "unknown id". Reporting the head bytes helps to identify it.
-  // While the model is known such frames are only expected noise (e.g. the SA's periodic 50 00),
-  // so they are only reported with the Debug::Unknown bit set.
-  if (unknown_pending_ && (model_ == nullptr || DebugEnabled(Debug::Unknown)) &&
-      ElapsedMs(now_ms, last_unknown_log_ms_, UNKNOWN_LOG_MS)) {
-    unknown_pending_ = false;
-    last_unknown_log_ms_ = now_ms;
-    char line[UNKNOWN_HEAD_BYTES * 3 + 1];
-    size_t pos = 0;
-    for (size_t i = 0; i < unknown_head_len_ && (pos + 3U) < sizeof(line); i++) {
-      pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", unknown_head_[i]));
-    }
-    line[pos] = '\0';
-    ULOG_WARNING("YFCoverUI OEM: unknown panel frame: %s", line);
-  }
-
   if (frame_pending_) {
     frame_pending_ = false;
     last_frame_ms_ = now_ms;
@@ -182,34 +181,11 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
   if (!ElapsedMs(now_ms, last_cycle_ms_, CYCLE_MS)) return;
   last_cycle_ms_ = now_ms;
 
-  if (kLedPositionWalk) {
-    // TODO(RE): light one LED position after the other (1.5 s each) so the physical assignment can
-    // be written down; switch this off once the positions are verified. Every round starts with a
-    // "all on" marker (2 slots = 3 s) so the first position can be recognised.
-    if (walk_start_ms_ == 0) walk_start_ms_ = now_ms;
-    constexpr size_t MARKER_SLOTS = 2;
-    const size_t slots = model_->led_count + MARKER_SLOTS;
-    const size_t slot = ((now_ms - walk_start_ms_) / 1500U) % slots;
-    if (slot != walk_position_) {
-      walk_position_ = slot;
-      if (slot < MARKER_SLOTS) {
-        ULOG_INFO("YFCoverUI OEM: LED walk: all on");
-      } else {
-        ULOG_INFO("YFCoverUI OEM: LED walk position %u of %u", (unsigned)(slot - MARKER_SLOTS),
-                  (unsigned)model_->led_count);
-      }
-    }
-    const size_t pos = (slot < MARKER_SLOTS) ? model_->led_count : (slot - MARKER_SLOTS);
-    for (size_t i = 0; i < model_->led_count; i++) {
-      led_codes_[i] = (slot < MARKER_SLOTS || i == pos) ? LED_ON : LED_OFF;
-    }
-  } else {
-    BuildLedCodes(status);
-  }
+  BuildLedCodes(status);
   SendLedFrame(led_codes_);
 
   SendKeyRequest();
-  if ((cycle_count_++ & 1U) == 0U) Send(kStatusFrame, sizeof(kStatusFrame));
+  if ((cycle_count_++ & 1U) == 0U) Send(kStatusFrame.data, kStatusFrame.size());
 }
 
 void YFCoverUIOEMProtocol::SendKeyRequest() {
@@ -223,13 +199,7 @@ void YFCoverUIOEMProtocol::SendKeyRequest() {
 
 void YFCoverUIOEMProtocol::SendFrameWithId(const uint16_t id) {
   if (id == 0) return;
-  tx_frame_[0] = SYNC0;
-  tx_frame_[1] = SYNC1;
-  tx_frame_[2] = 0x02;
-  tx_frame_[3] = static_cast<uint8_t>(id >> 8);
-  tx_frame_[4] = static_cast<uint8_t>(id & 0xFFU);
-  tx_frame_[5] = OEMChecksum(tx_frame_, 5);
-  Send(tx_frame_, 6);
+  Send(tx_frame_, OEMBuildFrame(tx_frame_, id, nullptr, 0));
 }
 
 void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
@@ -262,14 +232,7 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
 void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
   if (model_ == nullptr) return;
   const size_t count = (model_->led_count < MAX_LEDS) ? model_->led_count : MAX_LEDS;
-  tx_frame_[0] = SYNC0;
-  tx_frame_[1] = SYNC1;
-  tx_frame_[2] = static_cast<uint8_t>(count + 2U);  // payload = id (2 bytes) + codes
-  tx_frame_[3] = static_cast<uint8_t>(model_->led_frame_id >> 8);
-  tx_frame_[4] = static_cast<uint8_t>(model_->led_frame_id & 0xFFU);
-  for (size_t i = 0; i < count; i++) tx_frame_[5 + i] = codes[i];
-  const size_t len = 5 + count + 1;
-  tx_frame_[len - 1] = OEMChecksum(tx_frame_, len - 1U);
+  const size_t len = OEMBuildFrame(tx_frame_, model_->led_frame_id, codes, count);
 
   // Only log the frame when its content changes, 100 ms frames would flood the log. The codes are
   // compared, not an XOR of them: a bar that goes from 3 to 5 segments changes two bytes from 0x00
@@ -353,7 +316,6 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     if (!handshake_.Done() && !handshake_.InProgress()) {
       handshake_.MarkDone();
       open_ = true;
-      unknown_pending_ = false;
       if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake already done (key frame received)");
     }
     DecodeButtons(payload + 2, payload_len - 2, key_from_events);
@@ -425,16 +387,34 @@ bool YFCoverUIOEMProtocol::IsKeyFrame(const uint16_t id, bool& from_events) {
 }
 
 void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len) {
-  unknown_head_len_ = static_cast<uint8_t>((len < UNKNOWN_HEAD_BYTES) ? len : UNKNOWN_HEAD_BYTES);
-  memcpy(unknown_head_, frame, unknown_head_len_);
-  unknown_pending_ = true;
+  // A panel that speaks a different dialect still frames with 55 AA, so the parser hands us its
+  // frames - reporting their head bytes is the only way to identify such a panel. While the model is
+  // known such frames are expected noise (the SA sends a periodic 50 00 for example), so they are
+  // only reported with the Debug::Unknown bit.
+  if (model_ != nullptr && !DebugEnabled(Debug::Unknown)) return;
+
+  constexpr size_t HEAD_BYTES = 8;
+  constexpr uint32_t LOG_EVERY_MS = 10000;
+  // Checked before the frame is formatted: an unknown frame arriving every 600 ms must not cost a
+  // snprintf per frame.
+  if (!UlogRateLimit(&last_unknown_log_ticks_, TIME_MS2I(LOG_EVERY_MS))) return;
+
+  const size_t head = (len < HEAD_BYTES) ? len : HEAD_BYTES;
+  char line[HEAD_BYTES * 3 + 1];
+  size_t pos = 0;
+  for (size_t i = 0; i < head; i++) {
+    pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", frame[i]));
+  }
+  line[pos] = '\0';
+  ULOG_WARNING("YFCoverUI OEM: unknown panel frame: %s", line);
 }
 
 void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, const bool from_events) {
   if (model_ == nullptr) return;
   const Debug source = from_events ? Debug::KeyEvents : Debug::KeyStates;
   for (size_t pos = 0; pos < len && pos < model_->key_count && pos < MAX_KEYS; pos++) {
-    // The keys are active low: 0x00 = pressed, 0x01 = released (measured on a C500A).
+    // The keys are active low: 0x01 = released, 0x00 = pressed (measured: one key held turns only
+    // its own byte to 0x00, see OEM_KEYS_C500A).
     const bool pressed = (states[pos] == 0x00);
     if (pressed == last_buttons_[pos]) continue;
     last_buttons_[pos] = pressed;
@@ -465,7 +445,6 @@ void YFCoverUIOEMProtocol::AnswerHandshake(const uint8_t* frame, size_t len) {
 
   if (result.completed) {
     open_ = true;
-    unknown_pending_ = false;
     if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
   }
 }

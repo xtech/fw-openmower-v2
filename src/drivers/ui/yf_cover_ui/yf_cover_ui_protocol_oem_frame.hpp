@@ -49,23 +49,38 @@ constexpr uint8_t OEMChecksum(const uint8_t* data, const size_t len) {
 }
 
 /**
- * @brief A frame as bytes: sync bytes, length, id, @p PAILOAD_SIZE payload bytes and the checksum.
+ * @brief Write a frame into @p out: sync bytes, length, id, @p payload and the computed checksum.
+ * @return the length of the frame in bytes.
  *
- * The checksum, the length byte and the sync bytes are all derived, so a frame constant only names
- * its id and its payload - the three things that are easy to get wrong by hand cannot drift apart.
+ * This is the one place that knows the layout, so the compile time constants (OEMFrameBytes) and the
+ * frames built at run time cannot drift apart.
+ */
+constexpr size_t OEMBuildFrame(uint8_t* out, const uint16_t id, const uint8_t* payload, const size_t payload_len) {
+  out[0] = OEM_SYNC0;
+  out[1] = OEM_SYNC1;
+  out[2] = static_cast<uint8_t>(payload_len + 2U);
+  out[3] = static_cast<uint8_t>(id >> 8);
+  out[4] = static_cast<uint8_t>(id & 0xFFU);
+  for (size_t i = 0; i < payload_len; i++) out[5 + i] = payload[i];
+  const size_t len = payload_len + 6U;
+  out[len - 1U] = OEMChecksum(out, len - 1U);
+  return len;
+}
+
+/**
+ * @brief A frame as bytes, built at compile time: sync bytes, length, id, payload and checksum.
+ *
+ * A frame constant only names its id and its payload - the three things that are easy to get wrong by
+ * hand (sync bytes, length byte, checksum) come from OEMBuildFrame. std::array is not usable in the
+ * firmware (globals.hpp pulls in etl/initializer_list.h, which defines std::initializer_list and
+ * collides with newlib's <array>), hence the small wrapper around an exact sized C array.
  */
 template <size_t PAYLOAD_SIZE>
 struct OEMFrameBytes {
   static constexpr size_t SIZE = PAYLOAD_SIZE + 6U;
 
   constexpr explicit OEMFrameBytes(const uint16_t id, const uint8_t* payload = nullptr) {
-    data[0] = OEM_SYNC0;
-    data[1] = OEM_SYNC1;
-    data[2] = static_cast<uint8_t>(PAYLOAD_SIZE + 2U);
-    data[3] = static_cast<uint8_t>(id >> 8);
-    data[4] = static_cast<uint8_t>(id & 0xFFU);
-    for (size_t i = 0; i < PAYLOAD_SIZE; i++) data[5 + i] = payload[i];
-    data[SIZE - 1] = OEMChecksum(data, SIZE - 1U);
+    OEMBuildFrame(data, id, payload, PAYLOAD_SIZE);
   }
 
   constexpr const uint8_t* begin() const {
