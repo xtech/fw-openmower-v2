@@ -231,7 +231,7 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
       pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", unknown_head_[i]));
     }
     line[pos] = '\0';
-    ULOG_WARNING("YFUI OEM: unknown panel frame: %s", line);
+    ULOG_WARNING("YFCoverUI OEM: unknown panel frame: %s", line);
   }
 
   if (frame_pending_) {
@@ -241,7 +241,7 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
 
   if (open_ && ElapsedMs(now_ms, last_frame_ms_, PANEL_TIMEOUT_MS)) {
     open_ = false;
-    ULOG_INFO("YFUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
+    ULOG_INFO("YFCoverUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
   }
 
   // The mainboard only talks to a panel that finished its handshake, and only if its model is
@@ -252,7 +252,7 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
   if (model_ == nullptr) {
     if (!model_reported_) {
       model_reported_ = true;
-      ULOG_WARNING("YFUI OEM: unknown panel model \"%s\", LEDs stay off until it is identified", info_);
+      ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\", LEDs stay off until it is identified", info_);
     }
     SendKeyRequest();
     return;
@@ -276,9 +276,10 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
     if (slot != walk_position_) {
       walk_position_ = slot;
       if (slot < MARKER_SLOTS) {
-        ULOG_INFO("YFUI OEM: LED walk: all on");
+        ULOG_INFO("YFCoverUI OEM: LED walk: all on");
       } else {
-        ULOG_INFO("YFUI OEM: LED walk position %u of %u", (unsigned)(slot - MARKER_SLOTS), (unsigned)model_->led_count);
+        ULOG_INFO("YFCoverUI OEM: LED walk position %u of %u", (unsigned)(slot - MARKER_SLOTS),
+                  (unsigned)model_->led_count);
       }
     }
     const size_t pos = (slot < MARKER_SLOTS) ? model_->led_count : (slot - MARKER_SLOTS);
@@ -414,7 +415,7 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
 void YFCoverUIOEMProtocol::OnRx(const uint8_t* data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     if (rx_len_ >= sizeof(rx_buf_)) {
-      if (!IsProbing()) ULOG_WARNING("YFUI OEM: RX buffer overflow, dropping one byte");
+      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: RX buffer overflow, dropping one byte");
       DropFirstByte();
     }
     rx_buf_[rx_len_++] = data[i];
@@ -438,14 +439,14 @@ void YFCoverUIOEMProtocol::ParseBuffered() {
 
     const size_t frame_len = static_cast<size_t>(rx_buf_[2]) + 4U;
     if (frame_len > sizeof(rx_buf_)) {
-      if (!IsProbing()) ULOG_WARNING("YFUI OEM: implausible frame length 0x%02X, resyncing", rx_buf_[2]);
+      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: implausible frame length 0x%02X, resyncing", rx_buf_[2]);
       DropFirstByte();
       continue;
     }
     if (rx_len_ < frame_len) return;  // frame not complete yet
 
     if (Checksum(rx_buf_, frame_len - 1U) != rx_buf_[frame_len - 1U]) {
-      if (!IsProbing()) ULOG_WARNING("YFUI OEM: checksum mismatch (len 0x%02X), resyncing", rx_buf_[2]);
+      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: checksum mismatch (len 0x%02X), resyncing", rx_buf_[2]);
       DropFirstByte();
       continue;
     }
@@ -482,7 +483,7 @@ void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, 
     pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", data[i]));
   }
   line[pos] = '\0';
-  ULOG_INFO("YFUI OEM %s (%u): %s", direction, (unsigned)len, line);
+  ULOG_INFO("YFCoverUI OEM %s (%u): %s", direction, (unsigned)len, line);
 }
 
 void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
@@ -511,7 +512,7 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
       handshake_done_ = true;
       open_ = true;
       unknown_pending_ = false;
-      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake already done (key frame received)");
+      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake already done (key frame received)");
     }
     DecodeButtons(payload + 2, payload_len - 2, key_from_events);
     return;
@@ -530,7 +531,7 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     // "the link is gone": the panel's complaint while we are silent.
     case FrameId::LostLink:
       if (DebugEnabled(Debug::LostLink) || DebugEnabled(Debug::Frames)) {
-        ULOG_INFO("YFUI OEM: panel reports a lost link");
+        ULOG_INFO("YFCoverUI OEM: panel reports a lost link");
       }
       break;
 
@@ -559,7 +560,7 @@ bool YFCoverUIOEMProtocol::IsKeyFrame(const uint16_t id, bool& from_events) {
           (model.key_event_id != 0 && id == model.key_event_id)) {
         model_ = &model;
         model_reported_ = true;
-        ULOG_INFO("YFUI OEM: panel model %s (from key frame 0x%04X)", model.name, (unsigned)id);
+        ULOG_INFO("YFCoverUI OEM: panel model %s (from key frame 0x%04X)", model.name, (unsigned)id);
         break;
       }
     }
@@ -593,7 +594,7 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
 
     const YFCoverUIButton id = model_->keys[pos];
     if (DebugEnabled(source) || DebugEnabled(Debug::Frames)) {
-      ULOG_INFO("YFUI OEM: key pos %u (%s) value 0x%02X %s", (unsigned)pos, YFCoverUIButtonToString(id),
+      ULOG_INFO("YFCoverUI OEM: key pos %u (%s) value 0x%02X %s", (unsigned)pos, YFCoverUIButtonToString(id),
                 (unsigned)states[pos], pressed ? "pressed" : "released");
     }
     if (id != YFCoverUIButton::NONE && events_.button) {
@@ -617,7 +618,7 @@ void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
     // one.
     if (i == 0 && handshake_sent_mask_ != 0) {
       handshake_sent_mask_ = 0;
-      ULOG_INFO("YFUI OEM: panel restarted the handshake, answering again");
+      ULOG_INFO("YFCoverUI OEM: panel restarted the handshake, answering again");
     }
     if (handshake_sent_mask_ & (1U << i)) continue;  // already answered in this attempt
 
@@ -647,7 +648,7 @@ void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
       handshake_done_ = true;
       open_ = true;
       unknown_pending_ = false;
-      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFUI OEM: handshake done");
+      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
     }
     return;
   }
@@ -668,10 +669,10 @@ void YFCoverUIOEMProtocol::StoreInfo(const uint8_t* payload, size_t len) {
   if (!model_reported_) {
     model_reported_ = true;
     if (model_ != nullptr) {
-      ULOG_INFO("YFUI OEM: panel model %s (\"%s\")", model_->name, info_);
+      ULOG_INFO("YFCoverUI OEM: panel model %s (\"%s\")", model_->name, info_);
     } else {
       // Reported again by Tick(); without a model there is no LED or key traffic.
-      ULOG_WARNING("YFUI OEM: unknown panel model \"%s\"", info_);
+      ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\"", info_);
     }
   }
 }

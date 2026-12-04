@@ -315,9 +315,7 @@ void YFCoverUI::RestartDetection() {
 }
 
 void YFCoverUI::ThreadFunc() {
-  // Report "no panel link" right after the probe, then every UNIDENTIFIED_LOG_MS. The state word
-  // tells whether a family was already detected, so a miswired or unsupported panel can be told
-  // apart from one that talks a known protocol but never completes the link.
+  // Start of the observation window for the "no panel link" report (see the check further down).
   const systime_t probe_start = chVTGetSystemTimeX();
 
   while (true) {
@@ -371,9 +369,9 @@ void YFCoverUI::ThreadFunc() {
           // frame logging behind the debug mask.
           const char* info = protocol_impl_->Info();
           if (info[0] != '\0') {
-            ULOG_INFO("yf_cover_ui connected (%s)", info);
+            ULOG_INFO("YFCoverUI: connected (%s)", info);
           } else {
-            ULOG_INFO("yf_cover_ui connected (UI firmware v%u)", protocol_impl_->Version());
+            ULOG_INFO("YFCoverUI: connected (UI firmware v%u)", protocol_impl_->Version());
           }
         } else {
           ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
@@ -388,17 +386,20 @@ void YFCoverUI::ThreadFunc() {
 
     // --- No panel link, but something is talking: tell the user, at most every UNIDENTIFIED_LOG_MS ---
     // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
-    // unplugged) stays silent instead of logging "0 bytes received" forever. The state word tells
-    // whether a family was already detected, so a miswired or unsupported panel can be told apart
-    // from one that talks a known protocol but never completes the link.
-    if (rx_activity_ && !ui_available_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(PRESENCE_PROBE_MS) &&
+    // unplugged) stays silent instead of logging "0 bytes received" forever. The first report comes
+    // after a full interval, so a panel that is simply still handshaking does not trigger it.
+    if (rx_activity_ && !ui_available_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(UNIDENTIFIED_LOG_MS) &&
         (last_no_link_log_ms_ == 0 || static_cast<uint32_t>(now_ms - last_no_link_log_ms_) >= UNIDENTIFIED_LOG_MS)) {
       rx_activity_ = false;
       last_no_link_log_ms_ = now_ms;
-      const char* state = (protocol_impl_ == nullptr)
-                              ? "family not recognised"
-                              : ((protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "oem detected" : "om detected");
-      ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, %s)", (unsigned long)rx_bytes_total_, state);
+      if (protocol_impl_ == nullptr) {
+        ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, family not recognised)",
+                     (unsigned long)rx_bytes_total_);
+      } else {
+        const char* type = (protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OM";
+        ULOG_WARNING("YFCoverUI: %s panel talking but no link (%lu bytes received)", type,
+                     (unsigned long)rx_bytes_total_);
+      }
     }
   }
 }
@@ -451,7 +452,7 @@ void YFCoverUI::DebugFlush(const bool force) {
     pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", debug_buf_[i]));
   }
   line[pos] = '\0';
-  ULOG_INFO("YFUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
+  ULOG_INFO("YFCoverUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
   debug_len_ = 0;
 }
 

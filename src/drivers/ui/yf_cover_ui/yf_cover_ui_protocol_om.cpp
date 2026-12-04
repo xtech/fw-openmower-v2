@@ -108,7 +108,8 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
           HandleMessage(decode_buf_, res.out_len);
         } else {
           if (!IsProbing())
-            ULOG_WARNING("YFCoverUI: COBS decode error (status %u, len=%u)", (unsigned)res.status, (unsigned)rx_len_);
+            ULOG_WARNING("YFCoverUI OM: COBS decode error (status %u, len=%u)", (unsigned)res.status,
+                         (unsigned)rx_len_);
         }
         rx_len_ = 0;
       }
@@ -117,7 +118,7 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
         rx_buf_[rx_len_++] = b;
       } else {
         // Buffer overflow — discard accumulated data and start over
-        if (!IsProbing()) ULOG_WARNING("YFCoverUI: RX buffer overflow, discarding");
+        if (!IsProbing()) ULOG_WARNING("YFCoverUI OM: RX buffer overflow, discarding");
         rx_len_ = 0;
       }
     }
@@ -129,13 +130,14 @@ void YFCoverUIOMProtocol::HandleMessage(const uint8_t* buf, size_t len) {
 
   // Validate CRC (last 2 bytes are the CRC, over all preceding bytes)
   if (len < 3) {
-    if (!IsProbing()) ULOG_WARNING("YFCoverUI: message too short (%u bytes)", (unsigned)len);
+    if (!IsProbing()) ULOG_WARNING("YFCoverUI OM: message too short (%u bytes)", (unsigned)len);
     return;
   }
   const uint16_t received_crc = static_cast<uint16_t>(buf[len - 2]) | (static_cast<uint16_t>(buf[len - 1]) << 8);
   const uint16_t computed_crc = CalcCRC(buf, len - 2);
   if (received_crc != computed_crc) {
-    if (!IsProbing()) ULOG_WARNING("YFCoverUI: CRC mismatch (got 0x%04X, expected 0x%04X)", received_crc, computed_crc);
+    if (!IsProbing())
+      ULOG_WARNING("YFCoverUI OM: CRC mismatch (got 0x%04X, expected 0x%04X)", received_crc, computed_crc);
     return;
   }
 
@@ -168,19 +170,19 @@ void YFCoverUIOMProtocol::HandleMessage(const uint8_t* buf, size_t len) {
         HandleSubscribe(reinterpret_cast<const msg_event_subscribe*>(buf));
       }
       break;
-    default: ULOG_WARNING("YFCoverUI: unknown message type 0x%02X", buf[0]); break;
+    default: ULOG_WARNING("YFCoverUI OM: unknown message type 0x%02X", buf[0]); break;
   }
 }
 
 void YFCoverUIOMProtocol::HandleVersion(const msg_get_version* msg) {
-  ULOG_DEBUG("YFCoverUI: version response, UI firmware v%u", msg->version);
+  ULOG_DEBUG("YFCoverUI OM: version response, UI firmware v%u", msg->version);
   version_pending_ = false;  // reply received -> cancel the pending-timeout
   version_ = msg->version;
   open_ = true;
 }
 
 void YFCoverUIOMProtocol::HandleButton(const msg_event_button* msg) {
-  ULOG_DEBUG("YFCoverUI: button %u pressed (duration %u)", msg->button_id, msg->press_duration);
+  ULOG_DEBUG("YFCoverUI OM: button %u pressed (duration %u)", msg->button_id, msg->press_duration);
   if (!events_.button) return;
   // The OM panel reports a press together with its hold count and no release, so feed the driver a
   // press/release pair - the same thing the old InjectPress() helper did.
@@ -190,29 +192,29 @@ void YFCoverUIOMProtocol::HandleButton(const msg_event_button* msg) {
 }
 
 void YFCoverUIOMProtocol::HandleEmergency(const msg_event_emergency* msg) {
-  ULOG_DEBUG("YFCoverUI: emergency state 0x%02X", msg->state);
+  ULOG_DEBUG("YFCoverUI OM: emergency state 0x%02X", msg->state);
   if (events_.emergency) events_.emergency(msg->state);
 }
 
 void YFCoverUIOMProtocol::HandleRain(const msg_event_rain* msg) {
   const bool raining = (msg->value < msg->threshold);
-  ULOG_DEBUG("YFCoverUI: rain sensor value=%lu threshold=%lu raining=%d", (unsigned long)msg->value,
+  ULOG_DEBUG("YFCoverUI OM: rain sensor value=%lu threshold=%lu raining=%d", (unsigned long)msg->value,
              (unsigned long)msg->threshold, (int)raining);
   if (events_.rain) events_.rain(raining);
 }
 
 void YFCoverUIOMProtocol::HandleSubscribe(const msg_event_subscribe* msg) {
-  ULOG_DEBUG("YFCoverUI: subscribe topics=0x%02X interval=%u ms", msg->topic_bitmask, msg->interval);
+  ULOG_DEBUG("YFCoverUI OM: subscribe topics=0x%02X interval=%u ms", msg->topic_bitmask, msg->interval);
   if (msg->interval >= 100 && msg->interval <= 10000) {
     ui_interval_ = msg->interval;
   } else if (msg->interval > 0) {
-    ULOG_WARNING("YFCoverUI: ignoring out-of-range interval %u ms", msg->interval);
+    ULOG_WARNING("YFCoverUI OM: ignoring out-of-range interval %u ms", msg->interval);
   }
 
   if (msg->topic_bitmask != topic_bitmask_) {
     topic_bitmask_ = msg->topic_bitmask;
     subscription_dirty_ = true;  // answered by the next Tick()
-    ULOG_INFO("YFCoverUI: panel subscribed topics 0x%02X", msg->topic_bitmask);
+    ULOG_INFO("YFCoverUI OM: panel subscribed topics 0x%02X", msg->topic_bitmask);
   }
 }
 
@@ -236,7 +238,7 @@ void YFCoverUIOMProtocol::SendMessage(const void* msg, size_t size) {
   // rest of the destination buffer.
   const cobs_encode_result res = cobs_encode(tx_buf_, sizeof(tx_buf_) - 1, msg, size);
   if (res.status != COBS_ENCODE_OK) {
-    ULOG_WARNING("YFCoverUI: COBS encode failed (status %u, %u bytes)", (unsigned)res.status, (unsigned)size);
+    ULOG_WARNING("YFCoverUI OM: COBS encode failed (status %u, %u bytes)", (unsigned)res.status, (unsigned)size);
     return;
   }
   tx_buf_[res.out_len] = 0x00;  // COBS packet delimiter

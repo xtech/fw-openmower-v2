@@ -149,8 +149,7 @@ class YFCoverUI : public InputDriver {
   // Comms loop period. The protocols do their timing on top of this; a faster loop stays a
   // one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
-  static constexpr uint32_t PRESENCE_PROBE_MS = 3000;     ///< Wait for a first response at boot
-  static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Repeat interval for "no panel" log
+  static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Interval of the "no panel link" log
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
   // thread. Sized to hold two full encoded frames so a wrap never overruns an in-flight frame.
