@@ -1,6 +1,6 @@
 #include "../include/mower_esc_probe.hpp"
 
-#include <drivers/motor/yfr4esc/cobs.h>
+#include <cobs.h>
 #include <drivers/motor/yfr4esc/datatypes.h>
 #include <ulog.h>
 
@@ -18,10 +18,10 @@ constexpr uint32_t kProbeWindowMs = 40;
 constexpr uint32_t kProbeWindows = 10;
 
 // COBS worst case for one status frame: 48 payload bytes become 49 encoded bytes (one code byte,
-// plus one per 254 payload bytes). The delimiter is stripped before the decode, so it needs no
-// room - and the buffer must not be taller than that: cobs_decode() does not check the output size,
-// 50 encoded bytes would write 49 bytes into the 48 byte decoded buffer.
-constexpr size_t kMaxEncodedFrameSize = sizeof(yfr4esc::StatusPacket) + sizeof(yfr4esc::StatusPacket) / 254 + 1;
+// plus one per 254 payload bytes). The delimiter is stripped before the decode, so the encoded
+// buffer needs no room for it. decoded[] stays at the payload size: cobs_decode() bounds-checks its
+// destination and reports an overflow instead of writing past it.
+constexpr size_t kMaxEncodedFrameSize = COBS_ENCODE_DST_BUF_LEN_MAX(sizeof(yfr4esc::StatusPacket));
 
 /**
  * @brief Scratch memory for one probe run, taken from the heap for its duration only.
@@ -56,9 +56,10 @@ bool FindStatusFrame(ProbeBuffers& buf, const uint8_t* data, size_t len, yfr4esc
 
     // 0x00 is the frame delimiter (COBS never emits 0x00 inside a frame).
     if (encoded_len == 0) continue;
-    const size_t decoded_len = cobs_decode(buf.encoded, encoded_len, buf.decoded);
+    const cobs_decode_result dec = cobs_decode(buf.decoded, sizeof(buf.decoded), buf.encoded, encoded_len);
     encoded_len = 0;
-    if (decoded_len != sizeof(yfr4esc::StatusPacket)) continue;
+    if (dec.status != COBS_DECODE_OK) continue;
+    if (dec.out_len != sizeof(yfr4esc::StatusPacket)) continue;
 
     yfr4esc::StatusPacket candidate{};
     memcpy(&candidate, buf.decoded, sizeof(candidate));

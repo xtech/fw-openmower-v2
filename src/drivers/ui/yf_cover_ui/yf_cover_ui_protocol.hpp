@@ -9,200 +9,214 @@
 
 /**
  * @file yf_cover_ui_protocol.hpp
- * @brief Protocol definitions for the YardForce Cover UI (yf_cover_ui) (Yardforce 500 type).
+ * @brief Protocol independent interface of the YardForce CoverUI driver (yf_cover_ui).
  *
- * This protocol is used by the Yardforce 500 mower's front panel (YF Cover UI board).
- * Communication is UART at 115200 baud with COBS packet framing and CRC-16/CCITT.
+ * All panels below hang on the same UART (UART7, 115200 8N1) and differ in firmware and protocol:
  *
- * Ported from OpenMower/Firmware/LowLevel/src/ui_board.h (original by Elmar Elflein).
+ * | Panel                              | Firmware                | Protocol |
+ * |------------------------------------|-------------------------|----------|
+ * | Custom C500 (clone)                | OpenMower               | OM       |
+ * | OEM CoverUI, modified              | OpenMower (mod)         | OM       |
+ * | OEM CoverUI, stock                 | YardForce OEM           | OEM      |
+ *
+ * History: the COBS based OM protocol was defined for the custom C500 panel that was built for the
+ * first OpenMower hardware - a clone of the original C500 panel with its own firmware.
+ * Since YardForce carrier board v1.2.0 the board carries an OEM compatible 16 pin IDC plug,
+ * so the stock (unmodified) OEM panels should work as well - that is what the OEM protocol
+ * is for. Hence the "OM" / "OEM" protocol naming.
+ *
+ * Everything protocol specific (framing, message layout, LED/button mapping, timing) lives in a
+ * YFCoverUIProtocolBase implementation (yf_cover_ui_protocol_om.hpp, ..._oem.hpp).
+ * The driver itself only owns the transport (UART/DMA, comms thread),
+ * the input configuration and the mapping to the InputService.
  */
 
 #ifndef YF_COVER_UI_PROTOCOL_HPP
 #define YF_COVER_UI_PROTOCOL_HPP
 
-#include <cmath>
+#include <etl/atomic.h>
+#include <etl/delegate.h>
+
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
-// ---- Protocol selection ----
+#include "yf_cover_ui_types.hpp"
 
+namespace xbot::driver::ui {
+
+// ---- Protocol selection (input config key "protocol") ----
+
+/**
+ * @brief Which panel family an implementation speaks.
+ *
+ * There is no protocol configuration: both implementations listen all the time and the family is
+ * detected from the panel's own traffic (see YFCoverUIProtocolBase::HasSeenFrame()). The enum is
+ * only used to tell the implementations apart in logs and comparisons.
+ */
 enum class YFCoverUIProtocol : uint8_t {
-  UNCONFIGURED = 0,  ///< No protocol configured — UART will be disabled in OnStart()
-  OM = 1,            ///< OpenMower COBS-based protocol (custom or MODded OEM CoverUI)
-  OEM = 2,           ///< OEM protocol (not yet implemented — treated as disabled)
-};
-
-// ---- Message type identifiers ----
-
-enum YFCoverUIType : uint8_t {
-  Get_Version = 0xB0,    ///< Version exchange / UI presence check (bidirectional)
-  Set_Buzzer = 0xB1,     ///< Firmware → UI: control buzzer pattern
-  Set_LEDs = 0xB2,       ///< Firmware → UI: update 18 LED states
-  Get_Button = 0xB3,     ///< UI → Firmware: button press event
-  Get_Emergency = 0xB4,  ///< UI → Firmware: emergency button / sensor states (YardForce Cover UI)
-  Get_Rain = 0xB5,       ///< UI → Firmware: rain sensor reading (YardForce Cover UI)
-  Get_Subscribe = 0xB6,  ///< UI → Firmware: subscribe to periodic data topics
-};
-
-// ---- LED identifiers (18 LEDs total) ----
-
-enum LED_id : uint8_t {
-  LED_CHARGING = 0,      ///< Charging status indicator
-  LED_BATTERY_LOW = 1,   ///< Low battery warning
-  LED_POOR_GPS = 2,      ///< Poor GPS quality indicator
-  LED_MOWER_LIFTED = 3,  ///< Mower lifted / emergency indicator
-  LED5 = 4,              // Battery bar segment 7 (lowest)
-  LED6 = 5,              // Battery bar segment 6
-  LED7 = 6,              // Battery bar segment 5
-  LED8 = 7,              // Battery bar segment 4
-  LED9 = 8,              // Battery bar segment 3
-  LED10 = 9,             // Battery bar segment 2
-  LED11 = 10,            // Battery bar segment 1 (highest)
-  LED_LOCK = 11,         ///< Lock indicator
-  LED_S2 = 12,           ///< Mode indicator S2
-  LED_S1 = 13,           ///< Mode indicator S1
-  LED15 = 14,            // GPS bar segment 1 (lowest)
-  LED16 = 15,            // GPS bar segment 2
-  LED17 = 16,            // GPS bar segment 3
-  LED18 = 17,            // GPS bar segment 4 (highest)
-};
-
-// ---- LED states (3 bits per LED, packed into 64-bit leds field) ----
-
-enum LED_state : uint8_t {
-  LED_off = 0b000,
-  // 0b001..0b100 reserved
-  LED_blink_slow = 0b101,
-  LED_blink_fast = 0b110,
-  LED_on = 0b111,
-};
-
-// ---- Emergency bitmask (msg_event_emergency.state) ----
-
-enum Emergency_state : uint8_t {
-  Emergency_latch = 0b00001,  ///< Latched emergency
-  Emergency_stop1 = 0b00010,  ///< Stop button 1
-  Emergency_stop2 = 0b00100,  ///< Stop button 2
-  Emergency_lift1 = 0b01000,  ///< Lift sensor / wheel lifted
-  Emergency_lift2 = 0b10000,  ///< Lift sensor 2 / extended lift detection
-};
-
-// ---- Topic subscription bitmask (msg_event_subscribe.topic_bitmask) ----
-
-enum Topic_state : uint8_t {
-  Topic_set_leds = 1 << 0,       ///< Subscribe to LED update messages
-  Topic_set_ll_status = 1 << 1,  ///< Subscribe to low-level status messages
-  Topic_set_hl_state = 1 << 2,   ///< Subscribe to high-level state messages
-};
-
-// ---- Message structures (packed, CRC-16 over all bytes except the crc field itself) ----
-
-#pragma pack(push, 1)
-
-struct msg_get_version {
-  uint8_t type;      ///< YFCoverUIType::Get_Version
-  uint8_t reserved;  ///< Padding
-  uint16_t version;  ///< Firmware version
-  uint16_t crc;      ///< CRC-16/CCITT
-};
-
-struct msg_set_buzzer {
-  uint8_t type;      ///< YFCoverUIType::Set_Buzzer
-  uint8_t repeat;    ///< Repeat count
-  uint8_t on_time;   ///< Signal on time (units defined by UI firmware)
-  uint8_t off_time;  ///< Signal off time
-  uint16_t crc;      ///< CRC-16/CCITT
+  OM = 0,   ///< OpenMower COBS based protocol (modded panels with OM firmware)
+  OEM = 1,  ///< YardForce OEM protocol (stock panels)
 };
 
 /**
- * @brief LED matrix update.
+ * @brief One CoverUI protocol implementation.
  *
- * Each of the 18 LEDs occupies 3 bits in the `leds` field:
- *   bits [2:0]  = LED 0 (LED_CHARGING)
- *   bits [5:3]  = LED 1 (LED_BATTERY_LOW)
- *   ...
- *   bits [53:51] = LED 17 (LED18)
- *
- * See LED_state for bit encoding.
+ * The driver owns the instance and calls, all on the comms thread:
+ *  - OnRx() with freshly received UART bytes,
+ *  - Tick() once per loop iteration with the current YFCoverUIStatus and a millisecond clock.
+ * Events (buttons, emergency, rain) are reported back through the delegates in Events, outbound
+ * bytes are handed to the driver through the TxFn given in Init().
  */
-struct msg_set_leds {
-  uint8_t type;      ///< YFCoverUIType::Set_LEDs
-  uint8_t reserved;  ///< Padding
-  uint64_t leds;     ///< 18 × 3 bits of LED states
-  uint16_t crc;      ///< CRC-16/CCITT
-};
+class YFCoverUIProtocolBase {
+ public:
+  /** @brief Sink for bytes that have to go out on the panel UART. */
+  using TxFn = etl::delegate<void(const uint8_t* data, size_t len)>;
 
-struct msg_event_button {
-  uint8_t type;            ///< YFCoverUIType::Get_Button
-  uint16_t button_id;      ///< Button identifier
-  uint8_t press_duration;  ///< 0=single, 1=long, 2=very long
-  uint16_t crc;            ///< CRC-16/CCITT
-};
+  /** @brief Panel events, handled by the driver (input injection). */
+  struct Events {
+    /**
+     * @brief A panel button changed its level.
+     *
+     * @param button_id       logical button id of the panel
+     * @param pressed         true on a press edge, false on a release
+     * @param press_duration  hold count as reported by the panel, 0 for panels that only report
+     *                        levels (OEM). It is used to pre-date the press edge so that the input
+     *                        service classifies a long press correctly.
+     */
+    etl::delegate<void(uint8_t button_id, bool pressed, uint8_t press_duration)> button;
+    etl::delegate<void(uint8_t emergency_state)> emergency;
+    etl::delegate<void(bool raining)> rain;
+  };
 
-struct msg_event_emergency {
-  uint8_t type;   ///< YFCoverUIType::Get_Emergency
-  uint8_t state;  ///< Bitmask, see Emergency_state
-  uint16_t crc;   ///< CRC-16/CCITT
-};
+  virtual ~YFCoverUIProtocolBase() = default;
 
-struct msg_event_rain {
-  uint8_t type;        ///< YFCoverUIType::Get_Rain
-  uint8_t reserved;    ///< Padding
-  uint32_t value;      ///< Raw rain sensor ADC value
-  uint32_t threshold;  ///< Rain threshold (value < threshold → raining)
-  uint16_t crc;        ///< CRC-16/CCITT
-};
-
-struct msg_event_subscribe {
-  uint8_t type;           ///< YFCoverUIType::Get_Subscribe
-  uint8_t topic_bitmask;  ///< Bitmask of topics to receive, see Topic_state
-  uint16_t interval;      ///< Update interval in ms
-  uint16_t crc;           ///< CRC-16/CCITT
-};
-
-#pragma pack(pop)
-
-// ---- LED helper functions ----
-
-/**
- * @brief Set a single LED state in the leds bitmask.
- * @param msg   The Set_LEDs message to modify.
- * @param led   LED index (0–17), use LED_id enum.
- * @param state LED state, use LED_state enum.
- */
-inline void setLed(struct msg_set_leds& msg, int led, uint8_t state) {
-  uint64_t mask = ~(static_cast<uint64_t>(0b111) << (led * 3));
-  msg.leds &= mask;
-  msg.leds |= static_cast<uint64_t>(state & 0b111) << (led * 3);
-}
-
-/**
- * @brief Set the 7-segment battery bar LEDs (LED5–LED11) based on a 0.0–1.0 value.
- * @param msg   The Set_LEDs message to modify.
- * @param value Battery fraction, 0.0 = empty, 1.0 = full.
- */
-inline void setBars7(struct msg_set_leds& msg, double value) {
-  int on_leds = static_cast<int>(round(value * 7.0));
-  for (int i = 0; i < 7; i++) {
-    setLed(msg, LED11 - i, i < on_leds ? LED_on : LED_off);
+  /** @brief Wire the implementation to its transport and event sinks (once, from Start()). */
+  void Init(const TxFn& tx, const Events& events) {
+    tx_ = tx;
+    events_ = events;
   }
-}
 
-/**
- * @brief Set the 4-segment GPS bar LEDs (LED15–LED18) based on a 0.0–1.0 value.
- * @param msg   The Set_LEDs message to modify.
- * @param value GPS quality fraction, 0.0–1.0. Use a negative value to fast-blink all.
- */
-inline void setBars4(struct msg_set_leds& msg, double value) {
-  if (value < 0.0) {
-    for (int i = 0; i < 4; i++) {
-      setLed(msg, LED15 + i, LED_blink_fast);
-    }
-  } else {
-    int on_leds = static_cast<int>(round(value * 4.0));
-    for (int i = 0; i < 4; i++) {
-      setLed(msg, LED18 - i, i < on_leds ? LED_on : LED_off);
-    }
+  /** @return the protocol this implementation speaks. */
+  virtual YFCoverUIProtocol Type() const = 0;
+
+  /** @brief Drop all runtime state, called before the implementation is (re)used. */
+  virtual void Reset() = 0;
+
+  /**
+   * @brief Feed raw bytes received from the panel.
+   * @param data  Received bytes (framing/reassembly is up to the implementation).
+   * @param len   Number of bytes.
+   */
+  virtual void OnRx(const uint8_t* data, size_t len) = 0;
+
+  /**
+   * @brief Cyclic work of the protocol: periodic frames, presence polling, timeouts.
+   * @param status  Current mower state snapshot.
+   * @param now_ms  Millisecond clock (wrapping is handled by the difference arithmetic).
+   */
+  virtual void Tick(const YFCoverUIStatus& status, uint32_t now_ms) = 0;
+
+  /** @return true while the panel answers (protocol handshake or presence check is fine). */
+  bool IsOpen() const {
+    return open_;
   }
-}
+
+  /**
+   * @return human readable panel identity, "" while unknown.
+   *
+   * One identity for both families, so the driver has a single "connected" message: the OEM panels
+   * report their model string during the handshake ("RM EC4_V1.00_2020(210629)"), the OM panel
+   * reports a numeric firmware version which its implementation formats as "OM 2.06" (the panel
+   * encodes major*100 + minor, FIRMWARE_VERSION 206 = 2.06).
+   */
+  const char* Info() const {
+    return info_;
+  }
+
+  /**
+   * @brief Point the implementation at the debug mask owned by the driver.
+   *
+   * The driver parses the "debug" input config entry into that mask and both implementations read
+   * it from there, so switching an output on or off needs no restart.
+   */
+  void SetDebugMask(const etl::atomic<uint16_t>* mask) {
+    debug_mask_ = mask;
+  }
+
+  /**
+   * @brief Tell the implementation that the panel family is not known yet.
+   *
+   * While probing, the driver feeds every received byte to both implementations, so each of them
+   * sees a lot of garbage from the other family. Bit errors are reported once the family is known,
+   * not while probing.
+   */
+  void SetProbing(const bool probing) {
+    probing_ = probing;
+  }
+
+  /**
+   * @return true once a complete frame of this protocol has been received.
+   *
+   * This is how the driver tells the panel families apart: a panel that talks with a valid
+   * framing of one protocol is that protocol's panel (both families send on their own).
+   */
+  [[nodiscard]] bool HasSeenFrame() const {
+    return frames_seen_ != 0;
+  }
+
+  /**
+   * @brief Forget the detection state, so the panel family is looked for again.
+   *
+   * Used at start and whenever the panel support gets switched off, so a later re-enable detects
+   * from scratch.
+   */
+  void RestartDetection() {
+    frames_seen_ = 0;
+    probing_ = true;
+  }
+
+ protected:
+  /** @brief Mark that a complete, checksum-verified frame of this protocol has been received. */
+  void MarkFrameSeen() {
+    frames_seen_ = 1;
+  }
+  /** @return true while the driver is looking for the panel family (see SetProbing()). */
+  [[nodiscard]] bool IsProbing() const {
+    return probing_;
+  }
+
+  /**
+   * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ms".
+   */
+  static bool ElapsedMs(const uint32_t now_ms, const uint32_t since_ms, const uint32_t interval_ms) {
+    return static_cast<uint32_t>(now_ms - since_ms) >= interval_ms;
+  }
+
+  /** @return true if any of the given Debug bits is selected (see SetDebugMask()). */
+  [[nodiscard]] bool DebugEnabled(const uint16_t bits) const {
+    return (debug_mask_ != nullptr) && ((debug_mask_->load() & bits) != 0);
+  }
+
+  /** @return true if any of the given Debug bits is selected. */
+  [[nodiscard]] bool DebugEnabled(const Debug bit) const {
+    return DebugEnabled(static_cast<uint16_t>(bit));
+  }
+
+  /** @brief Hand bytes to the driver's UART sink. */
+  void Send(const void* data, size_t len) const {
+    if (tx_) tx_(static_cast<const uint8_t*>(data), len);
+  }
+
+  TxFn tx_{};
+  Events events_{};
+  const etl::atomic<uint16_t>* debug_mask_ = nullptr;  ///< owned by the driver (see SetDebugMask)
+  bool probing_ = false;                               ///< see SetProbing()
+  uint8_t frames_seen_ = 0;                            ///< see HasSeenFrame()
+  bool open_ = false;                                  ///< panel answers
+  char info_[32]{};                                    ///< panel identity, filled by the implementation (see Info())
+};
+
+}  // namespace xbot::driver::ui
 
 #endif  // YF_COVER_UI_PROTOCOL_HPP

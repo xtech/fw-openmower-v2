@@ -9,15 +9,21 @@
 
 #include "yf_cover_ui.hpp"
 
-#include <etl/crc16_ccitt.h>
+#include <etl/delegate.h>
 #include <etl/string_view.h>
 #include <ulog.h>
 
-#include <EmergencyServiceBase.hpp>
 #include <HighLevelServiceBase.hpp>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <globals.hpp>
 #include <json_stream.hpp>
 #include <services.hpp>
+#include <ulog_rate_limit.hpp>
+
+#include "yf_cover_ui_debug.hpp"
 
 namespace xbot::driver::ui {
 
@@ -27,15 +33,40 @@ using namespace xbot::driver::input;
 // Constants
 // ============================================================================
 
-static constexpr uint32_t VERSION_POLL_MS = 5000;    ///< How often to poll UI version
-static constexpr uint32_t VERSION_TIMEOUT_MS = 250;  ///< How long to wait for version reply
-static constexpr uint32_t LED_UPDATE_INTERVAL_DEFAULT_MS = 1000;
+// Volume keys of the graphically modified panels (MON/TUE on the calendar panels, see
+// CoverUI/Firmware/CoverUI/YardForce/include/Buttons.hpp). Same ids the old low level used, so a
+// single input configuration works for both protocols.
+static constexpr YFCoverUIButton BUTTON_VOLUME_UP = YFCoverUIButton::MON;
+static constexpr YFCoverUIButton BUTTON_VOLUME_DOWN = YFCoverUIButton::TUE;
+static constexpr uint8_t VOLUME_STEP = 5;  ///< Step per key press, same as the Sabo cover UI
 
 static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
 
 // Events signaled from the UART ISRs to the comms thread.
 static constexpr eventmask_t EVT_RX_DMA_WRAP = (1U << 0);    ///< DMA receive buffer full / wrapped
 static constexpr eventmask_t EVT_RX_CHAR_MATCH = (1U << 1);  ///< 0x00 COBS delimiter received
+
+/**
+ * @brief GPS quality 0..1 (negative = no fix), derived from the local GPS service.
+ *
+ * The high level's quality value only exists while ROS is running, so the panel would stay dark
+ * during the 30-40 s before ROS comes up. This mapping gives the 4 segment GPS bar something to
+ * show as soon as the receiver has a fix: 0.25 for a 2D fix, up to 0.75 for a 3D fix with many
+ * satellites and 1.0 for an RTK fix.
+ */
+static float LocalGpsQuality() {
+  using GpsState = xbot::driver::gps::GpsDriver::GpsState;
+  const GpsState& state = gps_service.GetGpsState();
+  // The driver keeps fix_type/rtk_type from the last solution, so a lost fix only shows up in the
+  // validity flag - without it the panel would keep a full GPS bar after the fix is gone.
+  if (!state.position_valid || state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
+  if (state.rtk_type == GpsState::RTK_FIX) return 1.0f;
+  if (state.rtk_type == GpsState::RTK_FLOAT) return 0.75f;
+  if (state.fix_type == GpsState::FIX_2D) return 0.25f;
+
+  const uint8_t satellites = (state.num_sv > 12) ? 12 : state.num_sv;
+  return 0.25f + 0.5f * static_cast<float>(satellites) / 12.0f;  // 0.25 .. 0.75
+}
 
 // ============================================================================
 // Public
@@ -55,8 +86,9 @@ void YFCoverUI::Start(UARTDriver* uart) {
   uart_config_.speed = 115200;  // 8N1 by default (cr1/cr2/cr3 left at 0 apart from char-match below)
   uart_config_.context = this;
   // Character-match interrupt on the COBS 0x00 frame delimiter, so the comms thread is
-  // woken promptly when a complete packet has arrived.
-  uart_config_.cr2 = ('\0' << USART_CR2_ADD_Pos);
+  // woken promptly when a complete OM packet has arrived. The OEM framing has no delimiter: there
+  // the thread is woken by the DMA wrap or the loop timeout (see DMA_RX_BUFFER_SIZE), which is fine
+  // because the OEM cycle runs at the loop period anyway.
   uart_config_.cr1 |= USART_CR1_CMIE;
 
   // RX buffer-full (DMA wrap) callback: re-arm DMA immediately to minimise the RX gap,
@@ -84,6 +116,21 @@ void YFCoverUI::Start(UARTDriver* uart) {
     uart_ = nullptr;
     return;
   }
+
+  // Wire the protocol implementations to this driver's transport and event handlers.
+  YFCoverUIProtocolBase::TxFn tx = etl::make_delegate<YFCoverUI, &YFCoverUI::SendRaw>(*this);
+  YFCoverUIProtocolBase::Events events{
+      .button = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButton>(*this),
+      .emergency = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelEmergency>(*this),
+      .rain = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelRain>(*this),
+  };
+  om_protocol_.Init(tx, events);
+  oem_protocol_.Init(tx, events);
+  om_protocol_.SetDebugMask(&debug_mask_);
+  oem_protocol_.SetDebugMask(&debug_mask_);
+  // The panel family is not known yet: both implementations listen (and stay quiet) until one of
+  // them completes a valid frame, see FeedRx().
+  RestartDetection();
 
   thread_ = chThdCreateStatic(&wa_, sizeof(wa_), NORMALPRIO - 1, ThreadHelper, this);
 #ifdef USE_SEGGER_SYSTEMVIEW
@@ -131,10 +178,21 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
     return false;
   }
   if (strcmp(key, "button_id") == 0) {
-    uint8_t button_id = 0;
-    if (!JsonGetNumber(jsp, type, button_id)) return false;
+    // Accepts the id from the panel ("7") as well as its name ("ok"), see YFCoverUIButton.
+    YFCoverUIButton button = YFCoverUIButton::NONE;
+    if (type == LWJSON_STREAM_TYPE_STRING) {
+      if (!YFCoverUIButtonFromName(jsp->data.str.buff, button)) {
+        ULOG_ERROR("YFCoverUI: unknown button name \"%s\"", jsp->data.str.buff);
+        return false;
+      }
+    } else {
+      uint8_t raw_id = 0;
+      if (!JsonGetNumber(jsp, type, raw_id)) return false;
+      button = static_cast<YFCoverUIButton>(raw_id);
+    }
     // Store the button_id in bits [6:0]; preserve bit 7 (BUTTON_FLAG) set by "channel":"button".
-    input.yf_cover_ui.channel = static_cast<uint8_t>(YFCoverUIChannel::BUTTON_FLAG) | (button_id & 0x7F);
+    input.yf_cover_ui.channel =
+        static_cast<uint8_t>(YFCoverUIChannel::BUTTON_FLAG) | (static_cast<uint8_t>(button) & 0x7F);
     return true;
   }
 
@@ -146,8 +204,16 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       input.yf_cover_ui.flags |= Input::YF_FLAG_HALL_MUX;
       return true;
     }
+    if (strcmp(jsp->data.str.buff, "debug") == 0) {
+      input.yf_cover_ui.flags |= Input::YF_FLAG_DEBUG;
+      return true;
+    }
     if (strcmp(jsp->data.str.buff, "protocol") == 0) {
-      input.yf_cover_ui.flags |= Input::YF_FLAG_PROTOCOL;
+      // Retired: the panel family is detected from the traffic now. Accepted as a no-op (with its
+      // value ignored) so a config written for the old driver still loads instead of disabling the
+      // whole yf_cover_ui section.
+      input.yf_cover_ui.flags |= Input::YF_FLAG_LEGACY_PROTOCOL;
+      ULOG_ONCE(INFO, "YFCoverUI: \"protocol\" in the input config is obsolete and ignored");
       return true;
     }
     ULOG_ERROR("YFCoverUI: unknown id \"%s\"", jsp->data.str.buff);
@@ -155,19 +221,10 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
   }
   if (strcmp(key, "value") == 0) {
     JsonExpectType(STRING);
-    if (input.yf_cover_ui.flags & Input::YF_FLAG_PROTOCOL) {
-      if (strcmp(jsp->data.str.buff, "om") == 0) {
-        protocol_.store(YFCoverUIProtocol::OM);
-        return true;
-      }
-      if (strcmp(jsp->data.str.buff, "oem") == 0) {
-        protocol_.store(YFCoverUIProtocol::OEM);
-        ULOG_WARNING("YFCoverUI: OEM protocol not yet implemented, disabling UART");
-        return true;
-      }
-      ULOG_ERROR("YFCoverUI: unknown protocol value \"%s\"", jsp->data.str.buff);
-      return false;
-    } else if (input.yf_cover_ui.flags & Input::YF_FLAG_HALL_MUX) {
+    if (input.yf_cover_ui.flags & Input::YF_FLAG_LEGACY_PROTOCOL) {
+      return true;  // value of the retired "protocol" entry: nothing to do
+    }
+    if (input.yf_cover_ui.flags & Input::YF_FLAG_HALL_MUX) {
       if (strcmp(jsp->data.str.buff, "om") == 0) {
         hall_mux_value_ = 0;
         return true;
@@ -178,6 +235,15 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       }
       ULOG_ERROR("YFCoverUI: unknown hall_mux value \"%s\"", jsp->data.str.buff);
       return false;
+    } else if (input.yf_cover_ui.flags & Input::YF_FLAG_DEBUG) {
+      uint16_t mask = 0;
+      if (!ParseDebugMask(jsp->data.str.buff, mask)) {
+        ULOG_ERROR("YFCoverUI: unknown debug value \"%s\"", jsp->data.str.buff);
+        return false;
+      }
+      debug_mask_.store(mask);
+      ULOG_INFO("YFCoverUI: debug mask 0x%04X", (unsigned)mask);
+      return true;
     }
     // "value" parsed before "id" — flags not set yet
     ULOG_ERROR("YFCoverUI: id not set before value");
@@ -197,13 +263,9 @@ bool YFCoverUI::OnStart() {
     return false;
   }
 
-  // Enforce protocol configuration: must be explicitly set to "om" for UART to operate
-  if (protocol_ != YFCoverUIProtocol::OM) {
-    if (protocol_ == YFCoverUIProtocol::UNCONFIGURED) {
-      ULOG_WARNING("YFCoverUI: no protocol configured, disabling UART");
-    }
-    if (uart_ != nullptr) uartStopReceive(uart_);
-  }
+  // Note: the UART and the protocol implementations run since Start(), independent of this
+  // configuration. That way the panel shows battery/emergency state right after boot, even
+  // without a high level.
 
   // Always set MUX for v1.2.0+ (even if no hall_mux was configured, default to OM-XHST/robot-adaptor plug)
   if (!is_pre_v120) {
@@ -221,358 +283,309 @@ void YFCoverUI::ThreadHelper(void* instance) {
   static_cast<YFCoverUI*>(instance)->ThreadFunc();
 }
 
-void YFCoverUI::ThreadFunc() {
-  // Schedule the first version poll immediately and the first LED update after 500 ms.
-  systime_t last_version_poll = chVTGetSystemTimeX() - TIME_MS2I(VERSION_POLL_MS);
-  systime_t version_request = 0;  // systime of the pending version request
-  systime_t last_led_update = chVTGetSystemTimeX() - TIME_MS2I(500);
+void YFCoverUI::ReleaseButtonInputs() {
+  // Release without a press/release pair of its own: Update(false) reports the release edge, the
+  // input service sees a press that simply ends here. A key still held on the panel after the
+  // reconnect is reported again by the next key frame.
+  for (Input& input : Inputs()) {
+    if (!YFCoverUIChannelIsButton(input.yf_cover_ui.channel)) continue;
+    if (input.IsActive()) input.Update(false);
+  }
+}
 
-  // Boot presence probe: if no response arrives within PRESENCE_PROBE_MS, declare the
-  // panel "not found" once. HandleVersion() logs "connected" if it responds first.
+void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
+  protocol_impl_ = impl;
+  protocol_impl_->SetProbing(false);
+  ULOG_INFO("YFCoverUI: detected a %s panel", (impl->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OpenMower");
+}
+
+void YFCoverUI::RestartDetection() {
+  // Drop the detected family and the state of both implementations: the next panel frame picks the
+  // family again (a panel that was swapped or re-flashed is picked up without a reboot).
+  if (protocol_impl_ != nullptr) {
+    protocol_impl_->Reset();
+    protocol_impl_ = nullptr;
+  }
+  om_protocol_.Reset();
+  oem_protocol_.Reset();
+  om_protocol_.RestartDetection();
+  oem_protocol_.RestartDetection();
+}
+
+void YFCoverUI::ThreadFunc() {
+  // Registry name, so the stack watermark report shows "YFCoverUI" instead of "noname".
+  chRegSetThreadName("YFCoverUI");
+
+  // Start of the observation window for the "no panel link" report (see UpdateNoLinkReport()).
   const systime_t probe_start = chVTGetSystemTimeX();
 
   while (true) {
-    // If protocol is not OM, skip all UART activity (OnStart() already stopped receive)
-    if (protocol_ != YFCoverUIProtocol::OM) {
-      chThdSleepMilliseconds(100);
-      continue;
-    }
+    // The RX events wake us early, the timeout paces the protocol tick.
+    const eventmask_t evt = chEvtWaitAnyTimeout(EVT_RX_DMA_WRAP | EVT_RX_CHAR_MATCH, TIME_MS2I(LOOP_PERIOD_MS));
 
-    // --- Wait for RX events; the 100 ms timeout keeps the periodic poll/LED timing responsive ---
-    const eventmask_t evt = chEvtWaitAnyTimeout(EVT_RX_DMA_WRAP | EVT_RX_CHAR_MATCH, TIME_MS2I(100));
+    DrainRx(evt);
+    const uint32_t now_ms = UpdateMsClock();
+    UpdateRawDump(now_ms);
 
-    // --- Drain newly received DMA bytes ---
-    // EVT_RX_DMA_WRAP signals that rxend_cb fired and re-armed the DMA buffer.
-    // Handle the wrap explicitly from the event rather than inferring it from NDTR: by the time
-    // NDTR is read, re-arming has already reset it, so received_so_far >= rx_seen_len_ even
-    // after a wrap, making the NDTR-delta inference unreliable.
-
-    if (evt & EVT_RX_DMA_WRAP) {
-      ProcessRxBytes(dma_rx_buffer_ + rx_seen_len_, DMA_RX_BUFFER_SIZE - rx_seen_len_);
-      rx_seen_len_ = 0;
-    }
-    const uint32_t ndtr_now = uart_->dmarx->stream->NDTR;
-    if (ndtr_now <= DMA_RX_BUFFER_SIZE) {
-      const size_t received_so_far = DMA_RX_BUFFER_SIZE - ndtr_now;
-      if (received_so_far > rx_seen_len_) {
-        ProcessRxBytes(dma_rx_buffer_ + rx_seen_len_, received_so_far - rx_seen_len_);
-        rx_seen_len_ = received_so_far;
-      }
-    }
-
-    // --- Startup presence verdict (logged exactly once) ---
-    if (!presence_determined_.load() && !ui_present_.load() &&
-        chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(PRESENCE_PROBE_MS)) {
-      ULOG_WARNING("yf_cover_ui not found");
-      presence_determined_.store(true);
-    }
-
-    // --- Version timeout ---
-    // HandleVersion() clears version_pending_ as soon as a reply arrives, so this only
-    // fires when the panel genuinely failed to answer the last poll.
-    if (version_pending_ && chVTTimeElapsedSinceX(version_request) >= TIME_MS2I(VERSION_TIMEOUT_MS)) {
-      if (ui_available_.load()) {
-        ULOG_INFO("YFCoverUI: UI timeout, marking unavailable");
-        ui_available_.store(false);
-        emergency_state_.store(0);
-        UpdateEmergencyInputs();
-      }
-      version_pending_ = false;
-    }
-
-    // --- Periodic version poll (every 5 s) ---
-    if (chVTTimeElapsedSinceX(last_version_poll) >= TIME_MS2I(VERSION_POLL_MS)) {
-      SendVersionRequest();
-      last_version_poll = chVTGetSystemTimeX();
-      version_request = last_version_poll;
-      version_pending_ = true;
-    }
-
-    // --- Periodic LED update ---
-    if (chVTTimeElapsedSinceX(last_led_update) >= TIME_MS2I(ui_interval_)) {
-      SendLeds();
-      last_led_update = chVTGetSystemTimeX();
-    }
-  }
-}
-
-// ============================================================================
-// Protocol TX
-// ============================================================================
-
-void YFCoverUI::SendMessage(const void* msg, size_t size) {
-  // Verify at compile time that every known protocol message fits in tx_buf_ after COBS encoding.
-  static constexpr size_t kMaxMsg =
-      std::max(sizeof(msg_get_version),
-               std::max(sizeof(msg_set_buzzer),
-                        std::max(sizeof(msg_set_leds),
-                                 std::max(sizeof(msg_event_button),
-                                          std::max(sizeof(msg_event_emergency),
-                                                   std::max(sizeof(msg_event_rain), sizeof(msg_event_subscribe)))))));
-  static_assert(kMaxMsg + (kMaxMsg / 254) + 2 <= TX_BUF_SIZE,
-                "TX_BUF_SIZE too small for largest protocol message after COBS encoding");
-
-  if (uart_ == nullptr) return;
-
-  // COBS worst-case overhead: 1 extra byte per 254 input bytes, rounded up, plus 1 delimiter.
-  if (size + (size / 254) + 2 > TX_BUF_SIZE) {
-    ULOG_WARNING("YFCoverUI: TX frame too large (%u)", (unsigned)size);
-    return;
-  }
-  size_t enc_len = CobsEncode(static_cast<const uint8_t*>(msg), size, tx_buf_);
-  tx_buf_[enc_len++] = 0x00;  // COBS packet delimiter
-
-  uartSendFullTimeout(uart_, &enc_len, tx_buf_, TIME_INFINITE);
-}
-
-void YFCoverUI::SendVersionRequest() {
-  msg_get_version msg{};
-  msg.type = Get_Version;
-  msg.version = 0;
-  msg.crc = CalcCRC(reinterpret_cast<const uint8_t*>(&msg), sizeof(msg) - sizeof(msg.crc));
-  SendMessage(&msg, sizeof(msg));
-}
-
-void YFCoverUI::SendLeds() {
-  msg_set_leds leds_msg{};
-  leds_msg.type = Set_LEDs;
-  BuildLedMessage(leds_msg);
-  leds_msg.crc = CalcCRC(reinterpret_cast<const uint8_t*>(&leds_msg), sizeof(leds_msg) - sizeof(leds_msg.crc));
-  SendMessage(&leds_msg, sizeof(leds_msg));
-}
-
-void YFCoverUI::BuildLedMessage(msg_set_leds& msg) {
-  // ---- Battery / charging ----
-  const float battery_volts = power_service.GetBatteryVolts();
-  const float adapter_volts = power_service.GetAdapterVolts();
-  const float charge_current = power_service.GetChargeCurrent();
-  const float battery_pct = power_service.GetBatteryPercent();  // 0.0–1.0
-
-  // Charging LED: fast-blink=high current, slow-blink=trickle, on=charged/docked
-  if (adapter_volts > 20.0f) {  // Docked (adapter present)
-    if (charge_current > 0.5f) {
-      setLed(msg, LED_CHARGING, LED_blink_fast);
-    } else if (charge_current > 0.05f) {
-      setLed(msg, LED_CHARGING, LED_blink_slow);
+    if (protocol_impl_ != nullptr) {
+      // Let the protocol do its work (periodic frames, presence poll, timeouts).
+      protocol_impl_->Tick(BuildStatus(), now_ms);
+      UpdatePresence();
+      CheckDetectionDeadline(now_ms);
     } else {
-      setLed(msg, LED_CHARGING, LED_on);  // Charged
+      selected_impl_ = nullptr;
     }
-  } else {
-    setLed(msg, LED_CHARGING, LED_off);
+
+    UpdateNoLinkReport(now_ms, probe_start);
   }
-
-  // Battery low LED
-  const bool battery_low = !std::isnan(battery_pct) && battery_pct < 0.20f;
-  setLed(msg, LED_BATTERY_LOW, battery_low ? LED_on : LED_off);
-
-  // Battery bar (LED5–LED11, 7 segments)
-  if (!std::isnan(battery_pct)) {
-    setBars7(msg, static_cast<double>(battery_pct));
-  }
-
-  // ---- High-level state ----
-  const HighLevelStatus hl_status = high_level_service.GetStateId();
-  const uint8_t SUBSTATE_SHIFT = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_SHIFT);
-  const uint8_t STATE_MASK = static_cast<uint8_t>((1 << SUBSTATE_SHIFT) - 1);
-  const uint8_t SUBSTATE_MASK = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_MASK);
-
-  const uint8_t hl_raw = static_cast<uint8_t>(hl_status);
-  const HighLevelStatus main_state = static_cast<HighLevelStatus>(hl_raw & STATE_MASK);
-  const HighLevelStatus sub_state = static_cast<HighLevelStatus>((hl_raw >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
-  const bool docked = (main_state == HighLevelStatus::IDLE);
-
-  // ---- GPS quality (LED15–LED18, 4 segments) ----
-  // mower_logic publishes gps_quality_percent as a 0.0–1.0 fraction (1.0 = best),
-  // 0.0 = bad/timeout, negative = no fix / no orientation.
-  // The bar is only fully off while docked (idle); otherwise it shows the fix
-  // quality and blinks while reception is bad/absent, so it is never silently dark.
-  const float gps_quality = high_level_service.GetGpsQuality();
-  if (docked) {
-    setBars4(msg, 0.0);  // docked -> GPS bar off
-    setLed(msg, LED_POOR_GPS, LED_off);
-  } else if (std::isnan(gps_quality) || gps_quality < 0.25f) {
-    setBars4(msg, -1.0);  // blink all 4 -> poor reception / no fix
-    setLed(msg, LED_POOR_GPS, LED_blink_fast);
-  } else {
-    setBars4(msg, static_cast<double>(gps_quality));  // proportional, good reception
-    setLed(msg, LED_POOR_GPS, LED_off);
-  }
-
-  // ---- S1 / S2 mode LEDs ----
-  // S1 = autonomous mowing
-  if (main_state == HighLevelStatus::AUTONOMOUS && sub_state == HighLevelStatus::SUBSTATE_1) {
-    setLed(msg, LED_S1, LED_on);
-  } else if (main_state == HighLevelStatus::AUTONOMOUS) {
-    setLed(msg, LED_S1, LED_blink_slow);  // Autonomous but not mowing (e.g. navigating)
-  } else {
-    setLed(msg, LED_S1, LED_off);
-  }
-
-  // S2 = docking / undocking
-  if (main_state == HighLevelStatus::AUTONOMOUS &&
-      (sub_state == HighLevelStatus::SUBSTATE_2 || sub_state == HighLevelStatus::SUBSTATE_3)) {
-    setLed(msg, LED_S2, LED_on);
-  } else if (main_state == HighLevelStatus::RECORDING) {
-    setLed(msg, LED_S2, LED_blink_slow);  // Recording mode
-  } else {
-    setLed(msg, LED_S2, LED_off);
-  }
-
-  // ---- Emergency / mower-lifted LED ----
-  // Blink while a physical emergency condition is currently active (e.g. wheel
-  // tilted / lift sensor, stop button, collision). Once that condition clears but
-  // the emergency is still latched, switch to steady on until it is reset. Off
-  // when there is no emergency. reasons_ keeps the live condition bits (which clear
-  // when the wheel is set down) plus a sticky LATCH bit (cleared only on reset).
-  const uint16_t emergency_reasons = emergency_service.GetEmergencyReasons();
-  const bool condition_active =
-      (emergency_reasons & (EmergencyReason::STOP | EmergencyReason::LIFT | EmergencyReason::LIFT_MULTIPLE |
-                            EmergencyReason::COLLISION)) != 0;
-  const bool latched = (emergency_reasons & EmergencyReason::LATCH) != 0;
-
-  if (condition_active) {
-    setLed(msg, LED_MOWER_LIFTED, LED_blink_fast);  // condition present (e.g. wheel tilted)
-  } else if (latched) {
-    setLed(msg, LED_MOWER_LIFTED, LED_on);  // latched, condition cleared, awaiting reset
-  } else {
-    setLed(msg, LED_MOWER_LIFTED, LED_off);  // no emergency
-  }
-
-  (void)battery_volts;  // Available for future use (e.g. LOCK LED logic)
 }
 
-// ============================================================================
-// Protocol RX
-// ============================================================================
+void YFCoverUI::DrainRx(const eventmask_t evt) {
+  // EVT_RX_DMA_WRAP signals that rxend_cb fired and re-armed the DMA buffer. Handle the wrap
+  // explicitly from the event rather than inferring it from NDTR: by the time NDTR is read,
+  // re-arming has already reset it, so received_so_far >= rx_seen_len_ even after a wrap, making
+  // the NDTR-delta inference unreliable.
+  if (evt & EVT_RX_DMA_WRAP) {
+    FeedRx(dma_rx_buffer_ + rx_seen_len_, DMA_RX_BUFFER_SIZE - rx_seen_len_);
+    rx_seen_len_ = 0;
+  }
 
-void YFCoverUI::ProcessRxBytes(const volatile uint8_t* data, size_t len) {
-  for (size_t i = 0; i < len; ++i) {
-    const uint8_t b = data[i];
-    if (b == 0x00) {
-      // End of COBS packet — decode and dispatch if we have data
-      if (rx_len_ > 0) {
-        size_t decoded_len = 0;
-        if (CobsDecode(rx_buf_, rx_len_, decode_buf_, decoded_len)) {
-          HandleMessage(decode_buf_, decoded_len);
-        } else {
-          ULOG_WARNING("YFCoverUI: COBS decode error (len=%u)", (unsigned)rx_len_);
-        }
-        rx_len_ = 0;
-      }
-    } else {
-      if (rx_len_ < RX_BUF_SIZE) {
-        rx_buf_[rx_len_++] = b;
-      } else {
-        // Buffer overflow — discard accumulated data and start over
-        ULOG_WARNING("YFCoverUI: RX buffer overflow, discarding");
-        rx_len_ = 0;
-      }
+  const uint32_t ndtr_now = uart_->dmarx->stream->NDTR;
+  if (ndtr_now <= DMA_RX_BUFFER_SIZE) {
+    const size_t received_so_far = DMA_RX_BUFFER_SIZE - ndtr_now;
+    if (received_so_far > rx_seen_len_) {
+      FeedRx(dma_rx_buffer_ + rx_seen_len_, received_so_far - rx_seen_len_);
+      rx_seen_len_ = received_so_far;
     }
   }
 }
 
-void YFCoverUI::HandleMessage(const uint8_t* buf, size_t len) {
-  if (len < 1) return;
-
-  // Validate CRC (last 2 bytes are the CRC, over all preceding bytes)
-  if (len < 3) {
-    ULOG_WARNING("YFCoverUI: message too short (%u bytes)", (unsigned)len);
-    return;
+uint32_t YFCoverUI::UpdateMsClock() {
+  // TIME_I2MS() of the absolute tick counter wraps after ~5 days, and not at the uint32_t
+  // millisecond boundary the protocols' difference arithmetic assumes. Accumulating the tick deltas
+  // (keeping the remainder) gives a clock that wraps at 2^32 ms as they expect.
+  constexpr uint32_t TICKS_PER_MS = CH_CFG_ST_FREQUENCY / 1000U;
+  const uint32_t ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
+  const uint32_t tick_delta = ticks - last_ticks_;
+  last_ticks_ = ticks;
+  tick_ms_acc_ += tick_delta / TICKS_PER_MS;
+  tick_frac_ += tick_delta % TICKS_PER_MS;
+  if (tick_frac_ >= TICKS_PER_MS) {
+    tick_frac_ -= TICKS_PER_MS;
+    tick_ms_acc_++;
   }
-  const uint16_t received_crc = static_cast<uint16_t>(buf[len - 2]) | (static_cast<uint16_t>(buf[len - 1]) << 8);
-  const uint16_t computed_crc = CalcCRC(buf, len - 2);
-  if (received_crc != computed_crc) {
-    ULOG_WARNING("YFCoverUI: CRC mismatch (got 0x%04X, expected 0x%04X)", received_crc, computed_crc);
-    return;
-  }
+  return tick_ms_acc_;
+}
 
-  switch (buf[0]) {
-    case Get_Version:
-      if (len == sizeof(msg_get_version)) {
-        HandleVersion(reinterpret_cast<const msg_get_version*>(buf));
-      }
-      break;
-    case Get_Button:
-      if (len == sizeof(msg_event_button)) {
-        HandleButton(reinterpret_cast<const msg_event_button*>(buf));
-      }
-      break;
-    case Get_Emergency:
-      if (len == sizeof(msg_event_emergency)) {
-        HandleEmergency(reinterpret_cast<const msg_event_emergency*>(buf));
-      }
-      break;
-    case Get_Rain:
-      if (len == sizeof(msg_event_rain)) {
-        HandleRain(reinterpret_cast<const msg_event_rain*>(buf));
-      }
-      break;
-    case Get_Subscribe:
-      if (len == sizeof(msg_event_subscribe)) {
-        HandleSubscribe(reinterpret_cast<const msg_event_subscribe*>(buf));
-      }
-      break;
-    default: ULOG_WARNING("YFCoverUI: unknown message type 0x%02X", buf[0]); break;
+void YFCoverUI::UpdateRawDump(const uint32_t now_ms) {
+  // Outside the protocol branch on purpose: rawrx has to work while the family is still unknown.
+  if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
+    if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
+    if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+      DebugFlush(true);
+      debug_flush_ms_ = now_ms;
+    }
+  } else if (debug_len_ > 0) {
+    debug_len_ = 0;  // switched off: drop the partial line
+    debug_flush_ms_ = 0;
   }
 }
 
-void YFCoverUI::HandleVersion(const msg_get_version* msg) {
-  ULOG_DEBUG("YFCoverUI: version response, UI firmware v%u", msg->version);
-  version_pending_ = false;  // reply received -> cancel the pending-timeout
-  ui_available_.store(true);
-  // Latch presence on the first ever response and announce it once.
-  // ui_present_ is written only here (comms thread), so load-then-store is race-free.
-  if (!ui_present_.load()) {
+void YFCoverUI::UpdatePresence() {
+  const bool open = protocol_impl_->IsOpen();
+  if (open == ui_available_.load()) return;
+
+  ui_available_.store(open);
+  if (open) {
     ui_present_.store(true);
-    presence_determined_.store(true);
-    ULOG_WARNING("yf_cover_ui connected (UI firmware v%u)", msg->version);
+    // One line per link - it carries the panel identity, so the protocols keep their own frame
+    // logging behind the debug mask.
+    const char* info = protocol_impl_->Info();
+    if (info[0] != '\0') {
+      ULOG_INFO("YFCoverUI: connected (%s)", info);
+    } else {
+      ULOG_INFO("YFCoverUI: connected");  // the panel did not report an identity yet
+    }
+    return;
+  }
+
+  ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
+  emergency_state_.store(0);
+  UpdateEmergencyInputs();
+  ReleaseButtonInputs();
+  // Back to detection: a panel that gets swapped or re-flashed is picked up again without a reboot
+  // (the next frame decides the family).
+  RestartDetection();
+}
+
+void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ms) {
+  // A family that never completes its handshake gets a deadline: without it one frame from a panel
+  // that then lost power would pin the detection to that family forever.
+  if (protocol_impl_ == nullptr) return;
+  if (protocol_impl_ != selected_impl_) {
+    selected_impl_ = protocol_impl_;
+    selected_ms_ = now_ms;
+    return;
+  }
+  if (protocol_impl_->IsOpen()) return;
+  if (static_cast<uint32_t>(now_ms - selected_ms_) < SELECT_DEADLINE_MS) return;
+
+  ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
+            (unsigned)SELECT_DEADLINE_MS);
+  selected_impl_ = nullptr;
+  RestartDetection();
+}
+
+void YFCoverUI::UpdateNoLinkReport(const uint32_t now_ms, const systime_t probe_start) {
+  // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
+  // unplugged) stays silent instead of logging "0 bytes received" forever. The first report comes
+  // after a full interval, so a panel that is simply still handshaking does not trigger it.
+  if (!rx_activity_ || ui_available_.load()) return;
+  if (chVTTimeElapsedSinceX(probe_start) < TIME_MS2I(UNIDENTIFIED_LOG_MS)) return;
+  if (last_no_link_log_ms_ != 0 && static_cast<uint32_t>(now_ms - last_no_link_log_ms_) < UNIDENTIFIED_LOG_MS) return;
+
+  rx_activity_ = false;
+  last_no_link_log_ms_ = now_ms;
+  if (protocol_impl_ == nullptr) {
+    ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, family not recognised)",
+                 (unsigned long)rx_bytes_total_);
+  } else {
+    const char* type = (protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OM";
+    ULOG_WARNING("YFCoverUI: %s panel talking but no link (%lu bytes received)", type, (unsigned long)rx_bytes_total_);
   }
 }
 
-void YFCoverUI::HandleButton(const msg_event_button* msg) {
-  ULOG_DEBUG("YFCoverUI: button %u pressed (duration %u)", msg->button_id, msg->press_duration);
+// ============================================================================
+// Transport helpers
+// ============================================================================
 
-  const uint8_t btn_id = static_cast<uint8_t>(msg->button_id & 0x7F);
-  const bool long_press = (msg->press_duration >= 1);
+void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
+  if (len == 0) return;
+  rx_bytes_total_ += static_cast<uint32_t>(len);
+  rx_activity_ = true;  // there is something on the wire (see the "no panel link" report)
+  // Each byte is read exactly once here, so dropping the volatile qualifier for the protocol
+  // parser is fine.
+  const uint8_t* bytes = const_cast<const uint8_t*>(data);
 
-  // Inject press into any registered Input configured as a button with matching button_id.
+  if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) DebugAppend(bytes, len);
+
+  if (protocol_impl_ != nullptr) {
+    protocol_impl_->OnRx(bytes, len);
+    return;
+  }
+
+  // Panel family not known yet: hand the bytes to both implementations and take the one that
+  // completes a valid frame first. The OM framing (COBS + CRC16) is the stronger signature, so it
+  // is tried first; the OEM framing (55 AA + 8 bit sum) follows.
+  om_protocol_.OnRx(bytes, len);
+  if (om_protocol_.HasSeenFrame()) {
+    ActivateProtocol(&om_protocol_);
+    return;
+  }
+  oem_protocol_.OnRx(bytes, len);
+  if (oem_protocol_.HasSeenFrame()) ActivateProtocol(&oem_protocol_);
+}
+
+void YFCoverUI::DebugAppend(const uint8_t* data, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    if (debug_len_ >= DEBUG_LINE_BYTES) DebugFlush(true);
+    debug_buf_[debug_len_++] = data[i];
+  }
+}
+
+void YFCoverUI::DebugFlush(const bool force) {
+  if (debug_len_ == 0) return;
+  if (!force && debug_len_ < DEBUG_LINE_BYTES) return;  // keep collecting
+
+  char line[DEBUG_LINE_BYTES * 3 + 1];
+  size_t pos = 0;
+  for (size_t i = 0; i < debug_len_ && (pos + 3U) < sizeof(line); i++) {
+    pos += static_cast<size_t>(snprintf(&line[pos], sizeof(line) - pos, "%02X ", debug_buf_[i]));
+  }
+  line[pos] = '\0';
+  ULOG_INFO("YFCoverUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
+  debug_len_ = 0;
+}
+
+void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {
+  if (uart_ == nullptr || len == 0) return;
+  size_t sent = len;
+  // Bounded on purpose: an infinite timeout would wedge the comms thread (and with it the RX drain
+  // and the panel watchdog) if the UART TX ever stalls. 20 ms is far more than the ~3.5 ms a 40 byte
+  // frame needs at 115200 baud.
+  uartSendFullTimeout(uart_, &sent, const_cast<uint8_t*>(data), TIME_MS2I(20));
+}
+
+YFCoverUIStatus YFCoverUI::BuildStatus() const {
+  YFCoverUIStatus status{};
+
+  const auto sanitize = [](const float value) { return std::isnan(value) ? 0.0f : value; };
+  status.battery_volts = sanitize(power_service.GetBatteryVolts());
+  status.adapter_volts = sanitize(power_service.GetAdapterVolts());
+  status.charge_current = sanitize(power_service.GetChargeCurrent());
+  // 0..1 fraction, NaN when unknown -> negative means "unknown" in the snapshot
+  const float battery_pct = power_service.GetBatteryPercent();
+  status.battery_pct = (std::isnan(battery_pct) || battery_pct < 0.0f) ? -1.0f : battery_pct;
+
+  // Mode in bits 0-5, substate in bits 6-7 (see HighLevelStatus)
+  status.high_level = static_cast<uint8_t>(high_level_service.GetStateId());
+  // 0..1 fraction (negative = no fix) from the local GPS receiver, so the bar also works before
+  // ROS (and its high level service) is up.
+  status.gps_quality = LocalGpsQuality();
+
+  status.emergency_reasons = emergency_service.GetEmergencyReasons();
+  status.rain = rain_detected_.load();
+  status.sound_available = robot != nullptr && robot->HasSound();
+  return status;
+}
+
+// ============================================================================
+// Panel events
+// ============================================================================
+
+void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const uint8_t press_duration) {
+  const auto button = static_cast<YFCoverUIButton>(button_id);
+  ULOG_DEBUG("YFCoverUI: button %s %s (duration %u)", YFCoverUIButtonToString(button), pressed ? "pressed" : "released",
+             press_duration);
+
+  // Volume keys of the graphical panels step the low-level master volume on the press edge (the low
+  // level owns it, see SoundService). They are still forwarded to the input pipeline below.
+  if (pressed && (button == BUTTON_VOLUME_UP || button == BUTTON_VOLUME_DOWN) && robot != nullptr &&
+      robot->HasSound()) {
+    AdjustVolume((button == BUTTON_VOLUME_UP) ? 1 : -1);
+  }
+
+  // Panels that report levels (OEM) let the input service measure the press duration itself. Panels
+  // that report a press together with its hold count (OM) only send one event, so the press edge is
+  // pre-dated - otherwise a long press would look like an instant tap.
+  const uint32_t predate = pressed ? input_service.GetPressDelay(press_duration >= 1) : 0;
+
+  // Inject the level into any registered Input configured as a button with matching button_id.
   // Button inputs are identified by bit 7 of channel being set (BUTTON_FLAG).
   // Bits [6:0] of channel carry the configured button_id.
   for (auto& input : Inputs()) {
     if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel) &&
-        YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == btn_id) {
-      input.InjectPress(long_press);
+        YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == button_id) {
+      input.Update(pressed, predate);
     }
   }
 }
 
-void YFCoverUI::HandleEmergency(const msg_event_emergency* msg) {
-  ULOG_DEBUG("YFCoverUI: emergency state 0x%02X", msg->state);
-  emergency_state_.store(msg->state);
+void YFCoverUI::OnPanelEmergency(const uint8_t state) {
+  emergency_state_.store(state);
   UpdateEmergencyInputs();
 }
 
-void YFCoverUI::HandleRain(const msg_event_rain* msg) {
-  const bool raining = (msg->value < msg->threshold);
-  ULOG_DEBUG("YFCoverUI: rain sensor value=%lu threshold=%lu raining=%d", (unsigned long)msg->value,
-             (unsigned long)msg->threshold, (int)raining);
+void YFCoverUI::OnPanelRain(const bool raining) {
   rain_detected_.store(raining);
-}
-
-void YFCoverUI::HandleSubscribe(const msg_event_subscribe* msg) {
-  ULOG_DEBUG("YFCoverUI: subscribe topics=0x%02X interval=%u ms", msg->topic_bitmask, msg->interval);
-  if (msg->interval >= 100 && msg->interval <= 10000) {
-    ui_interval_ = msg->interval;
-  } else if (msg->interval > 0) {
-    ULOG_WARNING("YFCoverUI: ignoring out-of-range interval %u ms", msg->interval);
-  }
 }
 
 void YFCoverUI::UpdateEmergencyInputs() {
   const uint8_t state = emergency_state_.load();
   for (auto& input : Inputs()) {
-    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_PROTOCOL))
+    if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_DEBUG)) {
       continue;  // skip setup-only entries
+    }
     const uint8_t ch = input.yf_cover_ui.channel;
     if (!YFCoverUIChannelIsButton(ch)) {
       // Emergency channel (bit 7 = 0) — update based on corresponding bit in state
@@ -582,71 +595,15 @@ void YFCoverUI::UpdateEmergencyInputs() {
   }
 }
 
-// ============================================================================
-// CRC-16/CCITT
-// ============================================================================
+void YFCoverUI::AdjustVolume(const int8_t direction) {
+  // The service owns the volume: GetVolume() already reports a request that is not applied yet,
+  // so quick presses accumulate. Mirrors SaboCoverUIDisplay::AdjustVolume().
+  const uint8_t current = sound_service.GetVolume();
+  const int16_t target = static_cast<int16_t>(current) + static_cast<int16_t>(direction * VOLUME_STEP);
+  const uint8_t volume = (target < 0) ? 0U : ((target > 100) ? 100U : static_cast<uint8_t>(target));
 
-uint16_t YFCoverUI::CalcCRC(const uint8_t* buf, size_t len) {
-  etl::crc16_ccitt crc;
-  crc.add(buf, buf + len);
-  return crc.value();
-}
-
-// ============================================================================
-// COBS encode / decode
-// ============================================================================
-
-size_t YFCoverUI::CobsEncode(const uint8_t* src, size_t src_len, uint8_t* dst) {
-  size_t dst_idx = 0;
-  size_t code_idx = 0;  // index of the "overhead" / code byte for the current block
-  uint8_t code = 0x01;  // distance to next 0x00 (or end of data + 1)
-
-  dst[dst_idx++] = 0x00;  // placeholder for first overhead byte
-  code_idx = dst_idx - 1;
-
-  for (size_t i = 0; i < src_len; i++) {
-    if (src[i] == 0x00) {
-      // Write current code byte and start a new block
-      dst[code_idx] = code;
-      code_idx = dst_idx;
-      dst[dst_idx++] = 0x01;
-      code = 0x01;
-    } else {
-      dst[dst_idx++] = src[i];
-      code++;
-      if (code == 0xFF) {
-        // Block of 254 non-zero bytes — start a new block
-        dst[code_idx] = code;
-        code_idx = dst_idx;
-        dst[dst_idx++] = 0x01;
-        code = 0x01;
-      }
-    }
-  }
-  dst[code_idx] = code;
-  return dst_idx;
-}
-
-bool YFCoverUI::CobsDecode(const uint8_t* src, size_t src_len, uint8_t* dst, size_t& out_len) {
-  out_len = 0;
-  size_t i = 0;
-
-  while (i < src_len) {
-    const uint8_t code = src[i++];
-    if (code == 0x00) {
-      return false;  // Unexpected 0x00 inside a COBS packet
-    }
-    const uint8_t block = code - 1u;
-    for (uint8_t j = 0; j < block; j++) {
-      if (i >= src_len) return false;  // Truncated packet
-      dst[out_len++] = src[i++];
-    }
-    // Append a 0x00 unless this was an "all-non-zero" block (code==0xFF) or end of input
-    if (code != 0xFF && i < src_len) {
-      dst[out_len++] = 0x00;
-    }
-  }
-  return true;
+  sound_service.RequestVolume(volume);
+  sound_service.PlayUiSound((direction > 0) ? SoundId::VOLUME_UP : SoundId::VOLUME_DOWN);
 }
 
 }  // namespace xbot::driver::ui

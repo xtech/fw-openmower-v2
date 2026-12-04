@@ -33,15 +33,6 @@ bool Input::GetAndClearPendingEmergency() {
   return emergency_pending.compare_exchange_strong(only_if_pending, false);
 }
 
-void Input::InjectPress(bool long_press) {
-  InjectPress(input_service.GetPressDelay(long_press));
-}
-
-void Input::InjectPress(uint32_t duration) {
-  Update(true, duration);
-  Update(false);
-}
-
 void InputDriver::AddInput(Input* input) {
   if (inputs_head_ == nullptr) {
     inputs_head_ = input;

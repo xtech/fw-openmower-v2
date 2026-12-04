@@ -230,6 +230,7 @@ fw-openmower-v2/
 │   ├── ChibiOS_21.11.3/          # Real-time OS and HAL
 │   ├── minmea/                   # [submodule] NMEA GPS parser
 │   ├── littlefs/                 # [submodule] Flash filesystem
+│   ├── cobs/                     # [submodule] COBS framing (ESC + CoverUI protocols)
 │   ├── etl/                      # Embedded Template Library
 │   ├── lvgl/                     # Graphics library (Sabo UI)
 │   └── LSM6DS3TR-C-PID/          # IMU sensor driver
