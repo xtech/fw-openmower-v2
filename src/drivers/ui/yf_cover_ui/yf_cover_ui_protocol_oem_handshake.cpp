@@ -64,19 +64,19 @@ static_assert(kHandshakeSteps <= 8, "sent_mask_ is a uint8_t");
 
 }  // namespace
 
-void OemHandshake::Reset() {
+void OEMHandshake::Reset() {
   sent_mask_ = 0;
   done_ = false;
 }
 
-OemHandshakeResult OemHandshake::OnFrame(const uint8_t* frame, size_t len, uint8_t* reply) {
-  OemHandshakeResult result;
+OEMHandshakeResult OEMHandshake::OnFrame(const uint8_t* frame, size_t len, uint8_t* reply) {
+  OEMHandshakeResult result;
 
   for (size_t i = 0; i < kHandshakeSteps; i++) {
     const Step& step = kHandshake[i];
     if (step.match_id != 0) {
       // Matched by id only, so the model specific length byte and payload do not matter.
-      if (len < 5 || OemGetFrameId(frame + 3) != static_cast<OemFrameId>(step.match_id)) continue;
+      if (len < 5 || OEMFrameIdFrom(frame + 3) != step.match_id) continue;
     } else {
       if (len != step.expected_len || memcmp(frame, step.expected, step.expected_len) != 0) continue;
     }
@@ -101,7 +101,7 @@ OemHandshakeResult OemHandshake::OnFrame(const uint8_t* frame, size_t len, uint8
       uint8_t config_frame[9] = {OEM_SYNC0, OEM_SYNC1, 0x05, 0xFF, 0xFD, 0x00, 0x50, 0x20, 0x00};
       for (size_t n = 0; n < OEM_CONFIG_MARKER_COUNT; n++) {
         config_frame[5] = OEM_CONFIG_MARKERS[n];
-        config_frame[8] = OemChecksum(config_frame, 8);
+        config_frame[8] = OEMChecksum(config_frame, 8);
         memcpy(&reply[n * sizeof(config_frame)], config_frame, sizeof(config_frame));
         result.reply_len += sizeof(config_frame);
       }

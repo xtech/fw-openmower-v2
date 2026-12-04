@@ -18,16 +18,16 @@
 
 namespace xbot::driver::ui {
 
-uint8_t OemChecksum(const uint8_t* data, size_t len) {
+uint8_t OEMChecksum(const uint8_t* data, size_t len) {
   uint16_t sum = 0;
   for (size_t i = 0; i < len; i++) sum = static_cast<uint16_t>(sum + data[i]);
   return static_cast<uint8_t>(sum & 0xFFU);
 }
 
-void OemFrameParser::Feed(const uint8_t* data, size_t len, void* ctx, const FrameFn on_frame, const ErrorFn on_error) {
+void OEMFrameParser::Feed(const uint8_t* data, size_t len, void* ctx, const FrameFn on_frame, const ErrorFn on_error) {
   for (size_t i = 0; i < len; i++) {
     if (len_ >= sizeof(buf_)) {
-      if (on_error != nullptr) on_error(ctx, OemFrameError::Overflow);
+      if (on_error != nullptr) on_error(ctx, OEMFrameError::Overflow);
       DropFirstByte();
     }
     buf_[len_++] = data[i];
@@ -42,7 +42,7 @@ void OemFrameParser::Feed(const uint8_t* data, size_t len, void* ctx, const Fram
   }
 }
 
-bool OemFrameParser::ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error) {
+bool OEMFrameParser::ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error) {
   (void)on_frame;  // only the caller hands frames out
 
   while (len_ > 0) {
@@ -60,14 +60,14 @@ bool OemFrameParser::ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error
 
     const size_t frame_len = static_cast<size_t>(buf_[2]) + OEM_FRAME_OVERHEAD;
     if (frame_len > sizeof(buf_)) {
-      if (on_error != nullptr) on_error(ctx, OemFrameError::BadLength);
+      if (on_error != nullptr) on_error(ctx, OEMFrameError::BadLength);
       DropFirstByte();
       continue;
     }
     if (len_ < frame_len) return false;  // frame not complete yet
 
-    if (OemChecksum(buf_, frame_len - 1U) != buf_[frame_len - 1U]) {
-      if (on_error != nullptr) on_error(ctx, OemFrameError::BadChecksum);
+    if (OEMChecksum(buf_, frame_len - 1U) != buf_[frame_len - 1U]) {
+      if (on_error != nullptr) on_error(ctx, OEMFrameError::BadChecksum);
       DropFirstByte();
       continue;
     }
@@ -78,7 +78,7 @@ bool OemFrameParser::ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error
   return false;
 }
 
-void OemFrameParser::DropFirstByte() {
+void OEMFrameParser::DropFirstByte() {
   if (len_ == 0) return;
   memmove(buf_, buf_ + 1, len_ - 1U);
   len_--;

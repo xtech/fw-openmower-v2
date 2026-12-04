@@ -11,10 +11,6 @@
  * @file yf_cover_ui_protocol_oem_handshake.hpp
  * @brief The panel driven handshake of the YardForce OEM protocol: a table of the frames the panel
  * sends and the answers it expects.
- *
- * Self-contained by design: it knows frames and ids, but nothing about LEDs, keys or logging. The
- * protocol hands a received frame in, gets the reply bytes back and sends them - see
- * test/host/yf_cover_ui_protocol for the measured sequence it is checked against.
  */
 
 #ifndef YF_COVER_UI_PROTOCOL_OEM_HANDSHAKE_HPP
@@ -38,7 +34,7 @@ inline constexpr uint8_t OEM_CONFIG_MARKERS[] = {0x06, 0x03};
 inline constexpr size_t OEM_CONFIG_MARKER_COUNT = sizeof(OEM_CONFIG_MARKERS) / sizeof(OEM_CONFIG_MARKERS[0]);
 
 /// @brief What OnFrame() answered.
-struct OemHandshakeResult {
+struct OEMHandshakeResult {
   /// Bytes written to the reply buffer (0 = nothing to send). The PanelConfig step answers with one
   /// frame per known marker, so this can be more than one frame.
   size_t reply_len = 0;
@@ -52,7 +48,7 @@ struct OemHandshakeResult {
  * Each expected frame is answered at most once per attempt. A repeated ping means the panel started
  * over (its answers were not accepted in time), which drops the per-attempt state.
  */
-class OemHandshake {
+class OEMHandshake {
  public:
   /// Largest answer: the PanelConfig step writes one 9 byte frame per known marker.
   static constexpr size_t MAX_REPLY = 9 * OEM_CONFIG_MARKER_COUNT;
@@ -75,9 +71,9 @@ class OemHandshake {
    * @param frame    Complete, checksum verified frame.
    * @param len      Its length.
    * @param reply    Buffer of MAX_REPLY bytes, filled with the answer when there is one.
-   * @return what was answered, see OemHandshakeResult.
+   * @return what was answered, see OEMHandshakeResult.
    */
-  OemHandshakeResult OnFrame(const uint8_t* frame, size_t len, uint8_t* reply);
+  OEMHandshakeResult OnFrame(const uint8_t* frame, size_t len, uint8_t* reply);
 
   /// @return true once the panel completed the handshake.
   [[nodiscard]] bool Done() const {

@@ -228,7 +228,7 @@ void YFCoverUIOEMProtocol::SendFrameWithId(const uint16_t id) {
   tx_frame_[2] = 0x02;
   tx_frame_[3] = static_cast<uint8_t>(id >> 8);
   tx_frame_[4] = static_cast<uint8_t>(id & 0xFFU);
-  tx_frame_[5] = OemChecksum(tx_frame_, 5);
+  tx_frame_[5] = OEMChecksum(tx_frame_, 5);
   Send(tx_frame_, 6);
 }
 
@@ -269,7 +269,7 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
   tx_frame_[4] = static_cast<uint8_t>(model_->led_frame_id & 0xFFU);
   for (size_t i = 0; i < count; i++) tx_frame_[5 + i] = codes[i];
   const size_t len = 5 + count + 1;
-  tx_frame_[len - 1] = OemChecksum(tx_frame_, len - 1U);
+  tx_frame_[len - 1] = OEMChecksum(tx_frame_, len - 1U);
 
   // Only log the frame when its content changes, 100 ms frames would flood the log. The codes are
   // compared, not an XOR of them: a bar that goes from 3 to 5 segments changes two bytes from 0x00
@@ -296,13 +296,13 @@ void YFCoverUIOEMProtocol::FrameThunk(void* ctx, const uint8_t* frame, size_t le
   static_cast<YFCoverUIOEMProtocol*>(ctx)->HandleFrame(frame, len);
 }
 
-void YFCoverUIOEMProtocol::ErrorThunk(void* ctx, const OemFrameError error) {
+void YFCoverUIOEMProtocol::ErrorThunk(void* ctx, const OEMFrameError error) {
   auto* self = static_cast<YFCoverUIOEMProtocol*>(ctx);
   if (self->IsProbing()) return;  // garbage from the other family, not worth a warning
   switch (error) {
-    case OemFrameError::Overflow: ULOG_WARNING("YFCoverUI OEM: RX buffer overflow, dropping one byte"); break;
-    case OemFrameError::BadLength: ULOG_WARNING("YFCoverUI OEM: implausible frame length, resyncing"); break;
-    case OemFrameError::BadChecksum: ULOG_WARNING("YFCoverUI OEM: checksum mismatch, resyncing"); break;
+    case OEMFrameError::Overflow: ULOG_WARNING("YFCoverUI OEM: RX buffer overflow, dropping one byte"); break;
+    case OEMFrameError::BadLength: ULOG_WARNING("YFCoverUI OEM: implausible frame length, resyncing"); break;
+    case OEMFrameError::BadChecksum: ULOG_WARNING("YFCoverUI OEM: checksum mismatch, resyncing"); break;
   }
 }
 
@@ -331,12 +331,13 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     return;
   }
 
-  const OemFrameId id = OemGetFrameId(payload);
+  const uint16_t wire_id = OEMFrameIdFrom(payload);
+  const OEMFrame frame_id = OEMFrameFrom(wire_id);
 
   // A ping is no sign of life: a panel that reboots pings, and counting that as a keepalive kept the
   // link "open" while the panel was waiting for a handshake (see the timeout in Tick()).
-  if (id != OemFrameId::Ping) frame_pending_ = true;
-  const uint16_t bit = OemDebugBitForFrame(id);
+  if (frame_id != OEMFrame::Ping) frame_pending_ = true;
+  const uint16_t bit = OEMDebugBitForFrame(frame_id);
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawRx)) {
     LogFrame("RX", frame, len);
   }
@@ -344,7 +345,7 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   // Key frames are model specific (see OEMPanelModel), so they are checked before the switch.
   // They also mean the panel has finished its handshake (now or in an earlier attempt).
   bool key_from_events = false;
-  if (IsKeyFrame(static_cast<uint16_t>(id), key_from_events)) {
+  if (IsKeyFrame(wire_id, key_from_events)) {
     // A key frame proves that the panel finished its handshake earlier - but only take that
     // shortcut when no handshake is in progress: a panel that answers our key polls while it is
     // restarting its own handshake would otherwise mark the half done handshake as complete, and the
@@ -359,27 +360,27 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     return;
   }
 
-  switch (id) {
+  switch (frame_id) {
     // Handshake frames are answered by TryHandshakeReply() below - they are no "unknown" frames.
-    case OemFrameId::Ping:
-    case OemFrameId::LinkStep1:
-    case OemFrameId::LinkStep2:
-    case OemFrameId::PanelConfig: break;
+    case OEMFrame::Ping:
+    case OEMFrame::LinkStep1:
+    case OEMFrame::LinkStep2:
+    case OEMFrame::PanelConfig: break;
 
     // The panel reports its model / firmware string while handshaking.
-    case OemFrameId::Version: StoreInfo(payload + 2, payload_len - 2); break;
+    case OEMFrame::Version: StoreInfo(payload + 2, payload_len - 2); break;
 
     // "the link is gone": the panel's complaint while we are silent.
-    case OemFrameId::LostLink:
+    case OEMFrame::LostLink:
       if (DebugEnabled(Debug::LostLink) || DebugEnabled(Debug::Frames)) {
         ULOG_INFO("YFCoverUI OEM: panel reports a lost link");
       }
       break;
 
     // Known frames that need no handling here.
-    case OemFrameId::Leds:       // mainboard -> panel, we never receive it
-    case OemFrameId::Status:     // the panel's answer to our status frame
-    case OemFrameId::PanelTick:  // the panel's keepalive
+    case OEMFrame::Leds:       // mainboard -> panel, we never receive it
+    case OEMFrame::Status:     // the panel's answer to our status frame
+    case OEMFrame::PanelTick:  // the panel's keepalive
       break;
 
     default:
@@ -450,13 +451,13 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
 }
 
 void YFCoverUIOEMProtocol::AnswerHandshake(const uint8_t* frame, size_t len) {
-  uint8_t reply[OemHandshake::MAX_REPLY];
-  const OemHandshakeResult result = handshake_.OnFrame(frame, len, reply);
+  uint8_t reply[OEMHandshake::MAX_REPLY];
+  const OEMHandshakeResult result = handshake_.OnFrame(frame, len, reply);
 
   if (result.restarted) ULOG_INFO("YFCoverUI OEM: panel restarted the handshake, answering again");
   if (result.reply_len == 0) return;
 
-  const uint16_t bit = OemDebugBitForFrame(OemGetFrameId(reply + 3));
+  const uint16_t bit = OEMDebugBitForFrame(OEMFrameFrom(OEMFrameIdFrom(reply + 3)));
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
     LogFrame("TX", reply, result.reply_len);
   }

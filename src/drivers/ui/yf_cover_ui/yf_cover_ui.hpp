@@ -166,8 +166,7 @@ class YFCoverUI : public InputDriver {
   // period. One OM message is therefore not enough - the buffer holds several OEM frames.
   static constexpr size_t RX_MAX_PKT_DECODED = sizeof(msg_event_rain);
   static constexpr size_t RX_MAX_PKT_CODED = RX_MAX_PKT_DECODED + (RX_MAX_PKT_DECODED / 254) + 1;  // COBS worst case
-  static constexpr size_t OEM_MAX_FRAME_SIZE = 31;                            ///< longest OEM frame (version frame)
-  static constexpr size_t DMA_RX_BUFFER_SIZE = 4 * (OEM_MAX_FRAME_SIZE + 1);  // covers both families
+  static constexpr size_t DMA_RX_BUFFER_SIZE = 4 * (OEM_LONGEST_FRAME + 1);  // covers both families
   volatile uint8_t dma_rx_buffer_[DMA_RX_BUFFER_SIZE]{};
   size_t rx_seen_len_ = 0;            ///< how many bytes of dma_rx_buffer_ the thread has already consumed
   uint32_t rx_bytes_total_ = 0;       ///< received byte counter, for the "no panel recognised" log
