@@ -21,9 +21,8 @@ namespace xbot::driver::ui {
 
 namespace {
 
-// "Docked" in this context means the state of charge logic may use the adapter: the high level
-// service reports IDLE while the mower sits in its station.
-constexpr float ADAPTER_PRESENT_V = 20.0f;
+// "Docked" in this context means "the charger input has power", which is what the charge lamp shows.
+constexpr float ADAPTER_PRESENT_V = 10.0f;
 
 // State of charge thresholds of the charging lamp (the reference says "fully charged", "~50 %",
 // "empty" - the exact values are ours).
@@ -42,14 +41,13 @@ constexpr float GPS_BAD = 0.25f;
 constexpr float GPS_POOR = 0.50f;
 constexpr float GPS_FAIR = 0.75f;
 
-/// @brief Number of lit segments of a 4 segment bar for a 0..1 value.
+}  // namespace
+
 uint8_t BarSegments(const float value, const uint8_t segments) {
   const float clamped = (value < 0.0f) ? 0.0f : ((value > 1.0f) ? 1.0f : value);
   const int lit = static_cast<int>(clamped * segments + 0.5f);
   return static_cast<uint8_t>((lit < 0) ? 0 : ((lit > segments) ? segments : lit));
 }
-
-}  // namespace
 
 YFCoverUILedState BuildLedState(const YFCoverUIStatus& status) {
   YFCoverUILedState leds;

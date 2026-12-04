@@ -242,35 +242,27 @@ inline void setLed(struct msg_set_leds& msg, const LedId led, const LedState sta
 }
 
 /**
- * @brief Set the 7-segment battery bar LEDs (BatteryBar1..7) based on a 0.0–1.0 value.
- * @param msg   The SetLeds message to modify.
- * @param value Battery fraction, 0.0 = empty, 1.0 = full.
+ * @brief Light the first @p lit of @p count bar segments, counted down from @p highest.
+ *
+ * One helper for every bar of the panel (battery: 7 segments ending at LedId::BatteryBar7, GPS: 4
+ * ending at LedId::GpsBar4). The rounding is the caller's job - quantise with BarSegments() first.
+ *
+ * @param highest LedId of the top segment; the bar grows towards (@p highest - @p count + 1).
+ * @param count   number of segments of the bar.
+ * @param lit     number of lit segments, 0..@p count.
+ * @param state   what a lit segment gets (On for a normal bar).
  */
-inline void setBars7(struct msg_set_leds& msg, double value) {
-  const int on_leds = static_cast<int>(round(value * 7.0));
-  for (int i = 0; i < 7; i++) {
-    const auto led = static_cast<LedId>(static_cast<uint8_t>(LedId::BatteryBar7) - i);
-    setLed(msg, led, (i < on_leds) ? LedState::On : LedState::Off);
+inline void setBar(struct msg_set_leds& msg, const LedId highest, const uint8_t count, const uint8_t lit,
+                   const LedState state = LedState::On) {
+  for (uint8_t i = 0; i < count; i++) {
+    const auto led = static_cast<LedId>(static_cast<uint8_t>(highest) - i);
+    setLed(msg, led, (i < lit) ? state : LedState::Off);
   }
 }
 
-/**
- * @brief Set the 4-segment GPS bar LEDs (GpsBar1..4) based on a 0.0–1.0 value.
- * @param msg   The SetLeds message to modify.
- * @param value GPS quality fraction, 0.0–1.0. Use a negative value to fast-blink all.
- */
-inline void setBars4(struct msg_set_leds& msg, double value) {
-  if (value < 0.0) {
-    for (int i = 0; i < 4; i++) {
-      setLed(msg, static_cast<LedId>(static_cast<uint8_t>(LedId::GpsBar1) + i), LedState::BlinkFast);
-    }
-  } else {
-    const int on_leds = static_cast<int>(round(value * 4.0));
-    for (int i = 0; i < 4; i++) {
-      const auto led = static_cast<LedId>(static_cast<uint8_t>(LedId::GpsBar4) - i);
-      setLed(msg, led, (i < on_leds) ? LedState::On : LedState::Off);
-    }
-  }
+/// @brief Blink all @p count segments of a bar, e.g. "no GPS fix at all".
+inline void setBarBlink(struct msg_set_leds& msg, const LedId highest, const uint8_t count) {
+  setBar(msg, highest, count, count, LedState::BlinkFast);
 }
 
 /**

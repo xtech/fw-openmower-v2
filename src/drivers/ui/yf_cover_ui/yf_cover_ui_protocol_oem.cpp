@@ -54,8 +54,7 @@ constexpr uint8_t LED_BLINK_FAST = 0x21;  // 250 ms
  */
 void FillBar(uint8_t* codes, uint8_t first, uint8_t last, uint8_t segments, float value) {
   const int step = (first > last) ? -1 : 1;
-  const float clamped = (value < 0.0f) ? 0.0f : ((value > 1.0f) ? 1.0f : value);
-  const int on = static_cast<int>(std::round(clamped * segments));
+  const uint8_t on = BarSegments(value, segments);
   for (uint8_t i = 0; i < segments; i++) {
     codes[first + step * i] = (i < on) ? LED_ON : LED_OFF;
   }

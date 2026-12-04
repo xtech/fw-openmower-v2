@@ -342,15 +342,16 @@ void YFCoverUIOMProtocol::BuildLedMessage(const YFCoverUIStatus& status, msg_set
   setLed(msg, LedId::S1, StateFor(leds.s1));
   setLed(msg, LedId::S2, StateFor(leds.s2));
 
-  // 4 segment GPS quality bar: proportional, or blinking as a whole without a fix (setBars4(-1)).
+  // 4 segment GPS quality bar: proportional, or blinking as a whole without a fix.
   if (leds.gps_bar.blink) {
-    setBars4(msg, -1.0);
+    setBarBlink(msg, LedId::GpsBar4, YFCoverUIBar::SEGMENTS);
   } else {
-    setBars4(msg, static_cast<double>(leds.gps_bar.lit) / YFCoverUIBar::SEGMENTS);
+    setBar(msg, LedId::GpsBar4, YFCoverUIBar::SEGMENTS, leds.gps_bar.lit);
   }
 
   if (leds.battery_bar_valid) {
-    setBars7(msg, static_cast<double>(leds.battery_bar_fill));
+    constexpr uint8_t BATTERY_SEGMENTS = 7;
+    setBar(msg, LedId::BatteryBar7, BATTERY_SEGMENTS, BarSegments(leds.battery_bar_fill, BATTERY_SEGMENTS));
   }
 }
 

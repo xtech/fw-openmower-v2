@@ -20,8 +20,7 @@
  *
  * The rules follow the reference of the OM CoverUI firmware
  * (ClemensElflein/CoverUI, Firmware/CoverUI/YardForce/README.md, "Meaning of the LEDs") and are
- * pure logic - no hardware, no services - so they can be walked through on the host
- * (test/host/yf_cover_ui_led_state).
+ * pure logic - no hardware.
  */
 
 #ifndef YF_COVER_UI_LED_STATE_HPP
@@ -48,6 +47,15 @@ struct YFCoverUIBar {
   uint8_t lit = 0;     ///< number of lit segments 0..SEGMENTS (only used when !blink)
   bool blink = false;  ///< blink all segments (no or poor reception)
 };
+
+/**
+ * @brief Number of lit segments of a bar for a 0..1 fraction (round half up, clamped).
+ *
+ * Shared by everything that draws a bar: the GPS bar of the state (4 segments) as well as the
+ * protocol mappers that draw the battery bar (7 segments on the C500A, none on the SA). Only the
+ * *rounding* lives here - each caller knows its own segment count.
+ */
+uint8_t BarSegments(float value, uint8_t segments);
 
 /**
  * @brief Everything the lamps show, in protocol independent form.
