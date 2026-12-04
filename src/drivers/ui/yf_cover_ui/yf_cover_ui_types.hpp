@@ -11,9 +11,6 @@
  * @file yf_cover_ui_types.hpp
  * @brief Protocol independent types of the YardForce CoverUI driver: debug mask, button ids and the
  * status snapshot the protocols work from.
- *
- * Plain data only (no ChibiOS, no services), so the units that use it - LED semantics, debug mask
- * parser, button mapping - can be compiled and tested on the host.
  */
 
 #ifndef YF_COVER_UI_TYPES_HPP
@@ -74,7 +71,8 @@ enum class YFCoverUIButton : uint8_t {
   FRI = 12,
   SAT = 13,
   SUN = 14,
-  H4 = 15,     ///< "4 h" mowing duration key (SA panels)
+  // SA panel specific
+  H4 = 15,     ///< "4 h" mowing duration key
   H6 = 16,     ///< "6 h" mowing duration key
   H8 = 17,     ///< "8 h" mowing duration key
   H10 = 18,    ///< "10 h" mowing duration key
@@ -83,30 +81,24 @@ enum class YFCoverUIButton : uint8_t {
 
 namespace detail {
 
-/// One entry of the button name table (names are lower case, they double as log output).
-struct ButtonName {
-  const char* name;
-  YFCoverUIButton button;
-};
-
-inline constexpr ButtonName BUTTON_NAMES[] = {
-    {"clk", YFCoverUIButton::CLK},     {"home", YFCoverUIButton::HOME}, {"play", YFCoverUIButton::PLAY},
-    {"s1", YFCoverUIButton::S1},       {"s2", YFCoverUIButton::S2},     {"lock", YFCoverUIButton::LOCK},
-    {"ok", YFCoverUIButton::OK},       {"mon", YFCoverUIButton::MON},   {"tue", YFCoverUIButton::TUE},
-    {"wed", YFCoverUIButton::WED},     {"thu", YFCoverUIButton::THU},   {"fri", YFCoverUIButton::FRI},
-    {"sat", YFCoverUIButton::SAT},     {"sun", YFCoverUIButton::SUN},   {"h4", YFCoverUIButton::H4},
-    {"h6", YFCoverUIButton::H6},       {"h8", YFCoverUIButton::H8},     {"h10", YFCoverUIButton::H10},
-    {"setup", YFCoverUIButton::SETUP},
-};
+/**
+ * @brief Button names, indexed by YFCoverUIButton: the array index *is* the enum value.
+ *
+ * That keeps ToString() a plain array access. The price is that the list has to stay in the same
+ * order as the enum - the static_assert below catches a forgotten entry, not a swapped pair.
+ */
+inline constexpr const char* BUTTON_NAMES[] = {"?",   "clk", "home", "play", "s1",  "s2", "lock", "ok", "mon", "tue",
+                                               "wed", "thu", "fri",  "sat",  "sun", "h4", "h6",   "h8", "h10", "setup"};
+inline constexpr size_t BUTTON_NAME_COUNT = sizeof(BUTTON_NAMES) / sizeof(BUTTON_NAMES[0]);
+static_assert(BUTTON_NAME_COUNT == static_cast<size_t>(YFCoverUIButton::SETUP) + 1U,
+              "BUTTON_NAMES must match YFCoverUIButton (index == enum value)");
 
 }  // namespace detail
 
 /// @return canonical (lower case) name of a button id, "?" for unknown ones.
 inline const char* YFCoverUIButtonToString(const YFCoverUIButton button) {
-  for (const detail::ButtonName& entry : detail::BUTTON_NAMES) {
-    if (entry.button == button) return entry.name;
-  }
-  return "?";
+  const size_t index = static_cast<size_t>(button);
+  return (index < detail::BUTTON_NAME_COUNT) ? detail::BUTTON_NAMES[index] : "?";
 }
 
 /**
@@ -118,16 +110,17 @@ inline const char* YFCoverUIButtonToString(const YFCoverUIButton button) {
 inline bool YFCoverUIButtonFromName(const char* text, YFCoverUIButton& button) {
   if (text == nullptr) return false;
   const size_t len = strlen(text);
-  for (const detail::ButtonName& entry : detail::BUTTON_NAMES) {
-    if (strlen(entry.name) != len) continue;
+  for (size_t entry = 1; entry < detail::BUTTON_NAME_COUNT; entry++) {  // 0 = NONE, has no name
+    const char* name = detail::BUTTON_NAMES[entry];
+    if (strlen(name) != len) continue;
     size_t i = 0;
     for (; i < len; i++) {
       char c = text[i];
       if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-      if (c != entry.name[i]) break;
+      if (c != name[i]) break;
     }
     if (i == len) {
-      button = entry.button;
+      button = static_cast<YFCoverUIButton>(entry);
       return true;
     }
   }

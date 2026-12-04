@@ -71,9 +71,9 @@ struct OEMPanelModel {
 
 /// Key positions of the C500A ("RM EC4", 12 keys, measured by pressing all of them).
 inline constexpr YFCoverUIButton OEM_KEYS_C500A[] = {
-    YFCoverUIButton::CLK, YFCoverUIButton::S1,  YFCoverUIButton::S2,   YFCoverUIButton::LOCK, YFCoverUIButton::OK,
-    YFCoverUIButton::MON, YFCoverUIButton::TUE, YFCoverUIButton::WED,  YFCoverUIButton::THU,  YFCoverUIButton::FRI,
-    YFCoverUIButton::SAT, YFCoverUIButton::SUN, YFCoverUIButton::NONE,
+    YFCoverUIButton::CLK, YFCoverUIButton::S1,  YFCoverUIButton::S2,  YFCoverUIButton::LOCK,
+    YFCoverUIButton::OK,  YFCoverUIButton::MON, YFCoverUIButton::TUE, YFCoverUIButton::WED,
+    YFCoverUIButton::THU, YFCoverUIButton::FRI, YFCoverUIButton::SAT, YFCoverUIButton::SUN,
 };
 
 /**
@@ -85,7 +85,7 @@ inline constexpr YFCoverUIButton OEM_KEYS_C500A[] = {
  */
 inline constexpr YFCoverUIButton OEM_KEYS_SA[] = {
     YFCoverUIButton::H4, YFCoverUIButton::H6, YFCoverUIButton::H8,   YFCoverUIButton::H10,
-    YFCoverUIButton::S1, YFCoverUIButton::S2, YFCoverUIButton::LOCK, YFCoverUIButton::NONE,
+    YFCoverUIButton::S1, YFCoverUIButton::S2, YFCoverUIButton::LOCK,
 };
 
 /**
@@ -142,7 +142,7 @@ inline constexpr OEMPanelModel OEM_MODELS[] = {
         0x503D,  // key poll: answers with 8 bytes, one GPIO/key state each
         0x503D,  // key states (the panel pushes 50 3C on a key change, contents not understood)
         0,       // no separate event frame decoded (TODO(RE) 50 3C)
-        8,       // measured key positions (see OEM_KEYS_SA)
+        sizeof(OEM_KEYS_SA) / sizeof(OEM_KEYS_SA[0]),
         OEM_KEYS_SA,
     },
 };
