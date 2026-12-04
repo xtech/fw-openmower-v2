@@ -21,6 +21,7 @@
 #include <globals.hpp>
 #include <json_stream.hpp>
 #include <services.hpp>
+#include <ulog_rate_limit.hpp>
 
 namespace xbot::driver::ui {
 
@@ -83,7 +84,9 @@ static bool DebugNameMatches(const char* token, size_t len, const char* name) {
 static float LocalGpsQuality() {
   using GpsState = xbot::driver::gps::GpsDriver::GpsState;
   const GpsState& state = gps_service.GetGpsState();
-  if (state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
+  // The driver keeps fix_type/rtk_type from the last solution, so a lost fix only shows up in the
+  // validity flag - without it the panel would keep a full GPS bar after the fix is gone.
+  if (!state.position_valid || state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
   if (state.rtk_type == GpsState::RTK_FIX) return 1.0f;
   if (state.rtk_type == GpsState::RTK_FLOAT) return 0.75f;
   if (state.fix_type == GpsState::FIX_2D) return 0.25f;
@@ -110,8 +113,9 @@ void YFCoverUI::Start(UARTDriver* uart) {
   uart_config_.speed = 115200;  // 8N1 by default (cr1/cr2/cr3 left at 0 apart from char-match below)
   uart_config_.context = this;
   // Character-match interrupt on the COBS 0x00 frame delimiter, so the comms thread is
-  // woken promptly when a complete OM packet has arrived (the OEM framing ignores it).
-  uart_config_.cr2 = ('\0' << USART_CR2_ADD_Pos);
+  // woken promptly when a complete OM packet has arrived. The OEM framing has no delimiter: there
+  // the thread is woken by the DMA wrap or the loop timeout (see DMA_RX_BUFFER_SIZE), which is fine
+  // because the OEM cycle runs at the loop period anyway.
   uart_config_.cr1 |= USART_CR1_CMIE;
 
   // RX buffer-full (DMA wrap) callback: re-arm DMA immediately to minimise the RX gap,
@@ -231,11 +235,22 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
       input.yf_cover_ui.flags |= Input::YF_FLAG_DEBUG;
       return true;
     }
+    if (strcmp(jsp->data.str.buff, "protocol") == 0) {
+      // Retired: the panel family is detected from the traffic now. Accepted as a no-op (with its
+      // value ignored) so a config written for the old driver still loads instead of disabling the
+      // whole yf_cover_ui section.
+      input.yf_cover_ui.flags |= Input::YF_FLAG_LEGACY_PROTOCOL;
+      ULOG_ONCE(INFO, "YFCoverUI: \"protocol\" in the input config is obsolete and ignored");
+      return true;
+    }
     ULOG_ERROR("YFCoverUI: unknown id \"%s\"", jsp->data.str.buff);
     return false;
   }
   if (strcmp(key, "value") == 0) {
     JsonExpectType(STRING);
+    if (input.yf_cover_ui.flags & Input::YF_FLAG_LEGACY_PROTOCOL) {
+      return true;  // value of the retired "protocol" entry: nothing to do
+    }
     if (input.yf_cover_ui.flags & Input::YF_FLAG_HALL_MUX) {
       if (strcmp(jsp->data.str.buff, "om") == 0) {
         hall_mux_value_ = 0;
@@ -295,6 +310,16 @@ void YFCoverUI::ThreadHelper(void* instance) {
   static_cast<YFCoverUI*>(instance)->ThreadFunc();
 }
 
+void YFCoverUI::ReleaseButtonInputs() {
+  // Release without a press/release pair of its own: Update(false) reports the release edge, the
+  // input service sees a press that simply ends here. A key still held on the panel after the
+  // reconnect is reported again by the next key frame.
+  for (Input& input : Inputs()) {
+    if (!YFCoverUIChannelIsButton(input.yf_cover_ui.channel)) continue;
+    if (input.IsActive()) input.Update(false);
+  }
+}
+
 void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
   protocol_impl_ = impl;
   protocol_impl_->SetProbing(false);
@@ -340,24 +365,39 @@ void YFCoverUI::ThreadFunc() {
       }
     }
 
-    const uint32_t now_ms = TIME_I2MS(chVTGetSystemTimeX());
+    // --- Wrap safe millisecond clock ---
+    // TIME_I2MS() of the absolute tick counter wraps after ~5 days, and not at the uint32_t
+    // millisecond boundary the protocols' difference arithmetic assumes. Accumulating the tick
+    // deltas (keeping the remainder) gives a clock that wraps at 2^32 ms as they expect.
+    constexpr uint32_t TICKS_PER_MS = CH_CFG_ST_FREQUENCY / 1000U;
+    const uint32_t ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
+    const uint32_t tick_delta = ticks - last_ticks_;
+    last_ticks_ = ticks;
+    tick_ms_acc_ += tick_delta / TICKS_PER_MS;
+    tick_frac_ += tick_delta % TICKS_PER_MS;
+    if (tick_frac_ >= TICKS_PER_MS) {
+      tick_frac_ -= TICKS_PER_MS;
+      tick_ms_acc_++;
+    }
+    const uint32_t now_ms = tick_ms_acc_;
+
+    // --- Diagnostics: flush the pending RX hex dump line once per second ---
+    // Outside the protocol branch: rawrx has to work while the family is still unknown.
+    if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
+      if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
+      if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+        DebugFlush(true);
+        debug_flush_ms_ = now_ms;
+      }
+    } else if (debug_len_ > 0) {
+      debug_len_ = 0;  // switched off: drop the partial line
+      debug_flush_ms_ = 0;
+    }
 
     if (protocol_impl_ != nullptr) {
       // --- Let the protocol do its work (periodic frames, presence poll, timeouts) ---
       const YFCoverUIStatus status = BuildStatus();
       protocol_impl_->Tick(status, now_ms);
-
-      // --- Diagnostics: flush the pending RX hex dump line once per second ---
-      if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
-        if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
-        if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
-          DebugFlush(true);
-          debug_flush_ms_ = now_ms;
-        }
-      } else if (debug_len_ > 0) {
-        debug_len_ = 0;  // switched off: drop the partial line
-        debug_flush_ms_ = 0;
-      }
 
       // --- Panel presence, logged on changes only ---
       const bool open = protocol_impl_->IsOpen();
@@ -377,11 +417,27 @@ void YFCoverUI::ThreadFunc() {
           ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
           emergency_state_.store(0);
           UpdateEmergencyInputs();
+          ReleaseButtonInputs();
           // Back to detection: a panel that gets swapped or re-flashed is picked up again without
           // a reboot (the next frame decides the family).
           RestartDetection();
         }
       }
+
+      // --- A family that never completes its handshake gets a deadline ---
+      // Without it one frame from a panel that then lost power would pin the detection to that
+      // family forever, and a different panel would never be picked up.
+      if (protocol_impl_ != selected_impl_) {
+        selected_impl_ = protocol_impl_;
+        selected_ms_ = now_ms;
+      } else if (!open && static_cast<uint32_t>(now_ms - selected_ms_) >= SELECT_DEADLINE_MS) {
+        ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
+                  (unsigned)SELECT_DEADLINE_MS);
+        selected_impl_ = nullptr;
+        RestartDetection();
+      }
+    } else {
+      selected_impl_ = nullptr;
     }
 
     // --- No panel link, but something is talking: tell the user, at most every UNIDENTIFIED_LOG_MS ---
@@ -467,10 +523,12 @@ bool YFCoverUI::ParseDebugMask(const char* text, uint16_t& mask) {
     return true;
   }
 
-  // A plain number (decimal or 0x...) is taken as the mask itself.
+  // A plain number (decimal unless it is written as hex).
   if (text[0] >= '0' && text[0] <= '9') {
     char* end = nullptr;
-    const unsigned long value = strtoul(text, &end, 0);
+    // Base 10 by default: strtoul(..., 0) would read "010" as octal 8 and reject "08".
+    const int base = (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) ? 16 : 10;
+    const unsigned long value = strtoul(text, &end, base);
     if (end != nullptr && *end == '\0') {
       mask = static_cast<uint16_t>(value & DEBUG_ALL);
       return true;
@@ -508,7 +566,10 @@ bool YFCoverUI::ParseDebugMask(const char* text, uint16_t& mask) {
 void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {
   if (uart_ == nullptr || len == 0) return;
   size_t sent = len;
-  uartSendFullTimeout(uart_, &sent, const_cast<uint8_t*>(data), TIME_INFINITE);
+  // Bounded on purpose: an infinite timeout would wedge the comms thread (and with it the RX drain
+  // and the panel watchdog) if the UART TX ever stalls. 20 ms is far more than the ~3.5 ms a 40 byte
+  // frame needs at 115200 baud.
+  uartSendFullTimeout(uart_, &sent, const_cast<uint8_t*>(data), TIME_MS2I(20));
 }
 
 YFCoverUIStatus YFCoverUI::BuildStatus() const {

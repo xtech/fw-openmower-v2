@@ -240,8 +240,9 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   bool cycle_started_ = false;  ///< cyclic mainboard frames started
   uint32_t last_cycle_ms_ = 0;
   uint16_t cycle_count_ = 0;
-  uint8_t last_led_code_ = 0xFF;   ///< for logging a changed LED frame only
-  bool last_buttons_[MAX_KEYS]{};  ///< last button levels, to report changes only
+  uint8_t last_led_codes_[MAX_LEDS]{};  ///< last logged LED codes, to log changed frames only
+  bool led_logged_ = false;             ///< last_led_codes_ holds a valid frame
+  bool last_buttons_[MAX_KEYS]{};       ///< last button levels, to report changes only
 
   // Last frame with a valid framing but an unknown id: keeps a few head bytes so Tick() can report
   // what an unsupported panel sends (the 10 s "not found" message of the driver then has content).

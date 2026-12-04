@@ -22,9 +22,10 @@ struct Input {
   uint16_t emergency_delay_ms = 0;
 
   enum YFCoverUIFlags : uint8_t {
-    YF_FLAG_NONE = 0,             ///< Default emergency/button input channel
-    YF_FLAG_HALL_MUX = (1 << 0),  ///< Hall MUX setup entry
-    YF_FLAG_DEBUG = (1 << 2),     ///< Debug/sniff switch entry
+    YF_FLAG_NONE = 0,                    ///< Default emergency/button input channel
+    YF_FLAG_HALL_MUX = (1 << 0),         ///< Hall MUX setup entry
+    YF_FLAG_LEGACY_PROTOCOL = (1 << 1),  ///< Retired "protocol" entry, accepted and ignored
+    YF_FLAG_DEBUG = (1 << 2),            ///< Debug/sniff switch entry
   };
 
   union {

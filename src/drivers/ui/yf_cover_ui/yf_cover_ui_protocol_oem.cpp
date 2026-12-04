@@ -215,7 +215,7 @@ void YFCoverUIOEMProtocol::Reset() {
   cycle_started_ = false;
   last_cycle_ms_ = 0;
   cycle_count_ = 0;
-  last_led_code_ = 0xFF;
+  led_logged_ = false;
   walk_position_ = static_cast<size_t>(-1);
   walk_start_ms_ = 0;
   unknown_head_len_ = 0;
@@ -432,11 +432,12 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
   const size_t len = 5 + count + 1;
   tx_frame_[len - 1] = Checksum(tx_frame_, len - 1U);
 
-  // Only log the frame when its content changes, 100 ms frames would flood the log.
-  uint8_t content = 0;
-  for (size_t i = 0; i < count; i++) content ^= codes[i];
-  if (content != last_led_code_) {
-    last_led_code_ = content;
+  // Only log the frame when its content changes, 100 ms frames would flood the log. The codes are
+  // compared, not an XOR of them: a bar that goes from 3 to 5 segments changes two bytes from 0x00
+  // to 0x10, which an XOR would cancel out.
+  if (!led_logged_ || memcmp(codes, last_led_codes_, count) != 0) {
+    memcpy(last_led_codes_, codes, count);
+    led_logged_ = true;
     if (DebugEnabled(Debug::Leds) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
       LogFrame("TX", tx_frame_, len);
     }
@@ -581,6 +582,16 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
       // Valid framing but an id we do not know: remember it for the rate limited report in Tick().
       RememberUnknownFrame(frame, len);
       break;
+  }
+
+  // A ping while the handshake is already done means the panel restarted (power cycle, its own
+  // watchdog): answer the handshake again instead of leaving it unanswered. Without this the panel
+  // keeps pinging, which refreshes our watchdog, so the link would look fine while the panel never
+  // gets past its ping.
+  if (handshake_done_ && id == FrameId::Ping) {
+    handshake_done_ = false;
+    handshake_sent_mask_ = 0;
+    ULOG_INFO("YFUI OEM: panel restarted, answering its handshake again");
   }
 
   if (!handshake_done_) TryHandshakeReply(frame, len);

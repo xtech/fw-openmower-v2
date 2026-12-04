@@ -213,9 +213,11 @@ void YFCoverUIOMProtocol::HandleSubscribe(const msg_event_subscribe* msg) {
 
   if (msg->topic_bitmask != topic_bitmask_) {
     topic_bitmask_ = msg->topic_bitmask;
-    subscription_dirty_ = true;  // answered by the next Tick()
     ULOG_INFO("YFCoverUI OM: panel subscribed topics 0x%02X", msg->topic_bitmask);
   }
+  // Answer every request right away: a panel that rebooted re-subscribes with the same mask and
+  // would otherwise wait up to one interval for its first update.
+  subscription_dirty_ = true;
 }
 
 // ============================================================================

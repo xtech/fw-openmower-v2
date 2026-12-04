@@ -150,13 +150,24 @@ class YFCoverUI : public InputDriver {
   // one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
   static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Interval of the "no panel link" log
+  /// A detected family has to complete its handshake within this, else detection starts over.
+  static constexpr uint32_t SELECT_DEADLINE_MS = 15000;
+  // Wrap safe millisecond clock for the protocols (see ThreadFunc).
+  uint32_t last_ticks_ = 0;
+  uint32_t tick_ms_acc_ = 0;
+  uint32_t tick_frac_ = 0;
+  YFCoverUIProtocolBase* selected_impl_ = nullptr;  ///< family detected, handshake deadline running
+  uint32_t selected_ms_ = 0;                        ///< when it was detected
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
-  // thread. Sized to hold two full encoded frames so a wrap never overruns an in-flight frame.
-  // Largest received message is sizeof(msg_event_rain)=12 bytes.
+  // thread. It has to hold everything that arrives while the thread is busy: the OM messages are at
+  // most sizeof(msg_event_rain) bytes, but the OEM protocol answers our frames back to back with
+  // frames of up to 31 bytes (the version frame), and the thread can be busy for a whole loop
+  // period. One OM message is therefore not enough - the buffer holds several OEM frames.
   static constexpr size_t RX_MAX_PKT_DECODED = sizeof(msg_event_rain);
   static constexpr size_t RX_MAX_PKT_CODED = RX_MAX_PKT_DECODED + (RX_MAX_PKT_DECODED / 254) + 1;  // COBS worst case
-  static constexpr size_t DMA_RX_BUFFER_SIZE = 2 * (RX_MAX_PKT_CODED + 1);
+  static constexpr size_t OEM_MAX_FRAME_SIZE = 31;                            ///< longest OEM frame (version frame)
+  static constexpr size_t DMA_RX_BUFFER_SIZE = 4 * (OEM_MAX_FRAME_SIZE + 1);  // covers both families
   volatile uint8_t dma_rx_buffer_[DMA_RX_BUFFER_SIZE]{};
   size_t rx_seen_len_ = 0;            ///< how many bytes of dma_rx_buffer_ the thread has already consumed
   uint32_t rx_bytes_total_ = 0;       ///< received byte counter, for the "no panel recognised" log
@@ -224,6 +235,15 @@ class YFCoverUI : public InputDriver {
 
   /** @brief Update all emergency Input objects from the current emergency_state_. */
   void UpdateEmergencyInputs();
+
+  /**
+   * @brief Release all button Input objects that are currently active.
+   *
+   * Called when the panel link is lost: a key that was held over the disconnect would otherwise
+   * stay active in the input service (with its old press timestamp), so the next short tap after
+   * the reconnect would be classified as a long press.
+   */
+  void ReleaseButtonInputs();
 };
 
 }  // namespace xbot::driver::ui
