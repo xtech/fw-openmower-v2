@@ -190,7 +190,7 @@ class YFCoverUI : public InputDriver {
   YFCoverUIProtocolBase* protocol_impl_ = nullptr;  ///< active implementation (comms thread only)
 
   // Thread
-  THD_WORKING_AREA(wa_, 2048);
+  THD_WORKING_AREA(wa_, 3072);
   thread_t* thread_ = nullptr;
 
   static void ThreadHelper(void* instance);

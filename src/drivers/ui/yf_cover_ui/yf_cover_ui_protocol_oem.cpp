@@ -128,7 +128,7 @@ constexpr size_t kHandshakeSteps = sizeof(kHandshake) / sizeof(kHandshake[0]);
 static_assert(kHandshakeSteps <= 8, "handshake_sent_mask_ is a uint8_t");
 
 /// No frame for this long means the panel is gone (the real keepalive interval is unknown).
-constexpr uint32_t PANEL_TIMEOUT_MS = 10000;
+constexpr uint32_t PANEL_TIMEOUT_MS = 3000;
 
 /// Cycle of the cyclic mainboard frames. TODO(RE): the original mainboard used ~75 ms.
 constexpr uint32_t CYCLE_MS = 100;
@@ -524,7 +524,6 @@ void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, 
 }
 
 void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
-  frame_pending_ = true;
   // A complete, checksum verified frame: this is an OEM panel (see HasSeenFrame()).
   MarkFrameSeen();
 
@@ -536,6 +535,10 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   }
 
   const FrameId id = GetFrameId(payload);
+
+  // A ping is no sign of life: a panel that reboots pings, and counting that as a keepalive kept the
+  // link "open" while the panel was waiting for a handshake (see the timeout in Tick()).
+  if (id != FrameId::Ping) frame_pending_ = true;
   const uint16_t bit = DebugBitForFrame(id);
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawRx)) {
     LogFrame("RX", frame, len);
@@ -545,7 +548,11 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   // They also mean the panel has finished its handshake (now or in an earlier attempt).
   bool key_from_events = false;
   if (IsKeyFrame(static_cast<uint16_t>(id), key_from_events)) {
-    if (!handshake_done_) {
+    // A key frame proves that the panel finished its handshake earlier - but only take that
+    // shortcut when no handshake is in progress: a panel that answers our key polls while it is
+    // restarting its own handshake would otherwise mark the half done handshake as complete, and the
+    // panel would never be sent its LED enable (the PanelConfig frame) again.
+    if (!handshake_done_ && handshake_sent_mask_ == 0) {
       handshake_done_ = true;
       open_ = true;
       unknown_pending_ = false;
@@ -584,15 +591,10 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
       break;
   }
 
-  // A ping while the handshake is already done means the panel restarted (power cycle, its own
-  // watchdog): answer the handshake again instead of leaving it unanswered. Without this the panel
-  // keeps pinging, which refreshes our watchdog, so the link would look fine while the panel never
-  // gets past its ping.
-  if (handshake_done_ && id == FrameId::Ping) {
-    handshake_done_ = false;
-    handshake_sent_mask_ = 0;
-    ULOG_INFO("YFUI OEM: panel restarted, answering its handshake again");
-  }
+  // NOTE: a ping is NOT a new session trigger. The panels also ping while they are linked, and a
+  // forced re-handshake in that state hangs. A rebooted panel is caught by the watchdog instead: a
+  // ping does not count as a sign of life (see frame_pending_ above), so the link times out and the
+  // driver restarts the detection, which answers the next ping with a fresh handshake.
 
   if (!handshake_done_) TryHandshakeReply(frame, len);
 }
