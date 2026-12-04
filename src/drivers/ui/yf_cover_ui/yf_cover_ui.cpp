@@ -298,7 +298,7 @@ void YFCoverUI::ThreadHelper(void* instance) {
 void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
   protocol_impl_ = impl;
   protocol_impl_->SetProbing(false);
-  ULOG_INFO("YFCoverUI: detected a %s panel", (impl->Type() == YFCoverUIProtocol::OEM) ? "oem" : "om");
+  ULOG_INFO("YFCoverUI: detected a %s panel", (impl->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OpenMower");
 }
 
 void YFCoverUI::RestartDetection() {
