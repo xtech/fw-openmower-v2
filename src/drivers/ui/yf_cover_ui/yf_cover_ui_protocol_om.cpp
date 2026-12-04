@@ -327,10 +327,30 @@ void YFCoverUIOMProtocol::SendHighLevelState(const YFCoverUIStatus& status) {
 // ============================================================================
 
 void YFCoverUIOMProtocol::BuildLedMessage(const YFCoverUIStatus& status, msg_set_leds& msg) {
+  // ---- High-level state ----
+  const uint8_t SUBSTATE_SHIFT = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_SHIFT);
+  const uint8_t STATE_MASK = static_cast<uint8_t>((1 << SUBSTATE_SHIFT) - 1);
+  const uint8_t SUBSTATE_MASK = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_MASK);
+
+  const HighLevelStatus main_state = static_cast<HighLevelStatus>(status.high_level & STATE_MASK);
+  const HighLevelStatus sub_state = static_cast<HighLevelStatus>((status.high_level >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
+  const bool docked = (main_state == HighLevelStatus::IDLE);
+  const bool battery_known = status.battery_pct >= 0.0f;
+
   // ---- Battery / charging ----
-  // Charging LED: fast-blink=high current, slow-blink=trickle, on=charged/docked
+  // The reference (CoverUI FW) drives the charging LED from the state of charge: on = fully
+  // charged, slow blink = around half, fast blink = empty, off = not docked. The charge current is
+  // only used while the state of charge is unknown.
   if (status.adapter_volts > 20.0f) {  // Docked (adapter present)
-    if (status.charge_current > 0.5f) {
+    if (battery_known) {
+      if (status.battery_pct >= 0.95f) {
+        setLed(msg, LedId::Charging, LedState::On);
+      } else if (status.battery_pct >= 0.45f) {
+        setLed(msg, LedId::Charging, LedState::BlinkSlow);
+      } else {
+        setLed(msg, LedId::Charging, LedState::BlinkFast);
+      }
+    } else if (status.charge_current > 0.5f) {
       setLed(msg, LedId::Charging, LedState::BlinkFast);
     } else if (status.charge_current > 0.05f) {
       setLed(msg, LedId::Charging, LedState::BlinkSlow);
@@ -341,69 +361,68 @@ void YFCoverUIOMProtocol::BuildLedMessage(const YFCoverUIStatus& status, msg_set
     setLed(msg, LedId::Charging, LedState::Off);
   }
 
-  // Battery low LED and battery bar (LED5–LED11, 7 segments)
-  const bool battery_known = status.battery_pct >= 0.0f;
-  setLed(msg, LedId::BatteryLow, (battery_known && status.battery_pct < 0.20f) ? LedState::On : LedState::Off);
+  // Battery low LED (on = empty) and battery bar (LED5-LED11, 7 segments)
+  setLed(msg, LedId::BatteryLow, (battery_known && status.battery_pct < 0.10f) ? LedState::On : LedState::Off);
   if (battery_known) {
     setBars7(msg, static_cast<double>(status.battery_pct));
   }
 
-  // ---- High-level state ----
-  const uint8_t SUBSTATE_SHIFT = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_SHIFT);
-  const uint8_t STATE_MASK = static_cast<uint8_t>((1 << SUBSTATE_SHIFT) - 1);
-  const uint8_t SUBSTATE_MASK = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_MASK);
-
-  const HighLevelStatus main_state = static_cast<HighLevelStatus>(status.high_level & STATE_MASK);
-  const HighLevelStatus sub_state = static_cast<HighLevelStatus>((status.high_level >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
-  const bool docked = (main_state == HighLevelStatus::IDLE);
-
-  // ---- GPS quality (LED15–LED18, 4 segments) ----
-  // The snapshot carries gps_quality as a 0.0–1.0 fraction (1.0 = best), negative = no fix / no
-  // orientation. The bar is only fully off while docked (idle); otherwise it shows the fix quality
-  // and blinks while reception is bad/absent, so it is never silently dark.
+  // ---- GPS quality (LED15-LED18, 4 segments) and the Wire/WLAN LED ----
+  // Reference: the bar is a 4 stage GPS quality bar that blinks without a fix, and the Wire (WLAN on
+  // the SA panels) LED grades the reception: on < 25 %, fast blink < 50 %, slow blink < 75 %, off
+  // above. The bar stays dark while docked, so a mower in its garage does not blink all day.
+  const float gps = status.gps_quality;
   if (docked) {
     setBars4(msg, 0.0);  // docked -> GPS bar off
-    setLed(msg, LedId::PoorGps, LedState::Off);
-  } else if (status.gps_quality < 0.25f) {
+  } else if (gps < 0.25f) {
     setBars4(msg, -1.0);  // blink all 4 -> poor reception / no fix
-    setLed(msg, LedId::PoorGps, LedState::BlinkFast);
   } else {
-    setBars4(msg, static_cast<double>(status.gps_quality));  // proportional, good reception
+    setBars4(msg, static_cast<double>(gps));  // proportional, good reception
+  }
+
+  if (gps < 0.25f) {
+    setLed(msg, LedId::PoorGps, LedState::On);  // no fix counts as the worst stage
+  } else if (gps < 0.50f) {
+    setLed(msg, LedId::PoorGps, LedState::BlinkFast);
+  } else if (gps < 0.75f) {
+    setLed(msg, LedId::PoorGps, LedState::BlinkSlow);
+  } else {
     setLed(msg, LedId::PoorGps, LedState::Off);
   }
 
-  // ---- S1 / S2 mode LEDs ----
-  // S1 = autonomous mowing
-  if (main_state == HighLevelStatus::AUTONOMOUS && sub_state == HighLevelStatus::SUBSTATE_1) {
-    setLed(msg, LedId::S1, LedState::On);
-  } else if (main_state == HighLevelStatus::AUTONOMOUS) {
-    setLed(msg, LedId::S1, LedState::BlinkSlow);  // Autonomous but not mowing (e.g. navigating)
-  } else {
-    setLed(msg, LedId::S1, LedState::Off);
+  // ---- S1 = ROS state, S2 = ROS sub state ----
+  // Reference: S1 on = running (idle), slow blink = autonomous, fast blink = area recording,
+  // off = ROS not running. S2 slow blink = docking or record outline, fast blink = undocking or
+  // record obstacle, off = idle or mowing.
+  switch (main_state) {
+    case HighLevelStatus::IDLE: setLed(msg, LedId::S1, LedState::On); break;
+    case HighLevelStatus::AUTONOMOUS: setLed(msg, LedId::S1, LedState::BlinkSlow); break;
+    case HighLevelStatus::RECORDING: setLed(msg, LedId::S1, LedState::BlinkFast); break;
+    default: setLed(msg, LedId::S1, LedState::Off); break;  // UNKNOWN = ROS not running
   }
 
-  // S2 = docking / undocking
   if (main_state == HighLevelStatus::AUTONOMOUS &&
       (sub_state == HighLevelStatus::SUBSTATE_2 || sub_state == HighLevelStatus::SUBSTATE_3)) {
-    setLed(msg, LedId::S2, LedState::On);
+    setLed(msg, LedId::S2, (sub_state == HighLevelStatus::SUBSTATE_2) ? LedState::BlinkSlow : LedState::BlinkFast);
   } else if (main_state == HighLevelStatus::RECORDING) {
-    setLed(msg, LedId::S2, LedState::BlinkSlow);  // Recording mode
+    setLed(msg, LedId::S2, (sub_state == HighLevelStatus::SUBSTATE_2) ? LedState::BlinkFast : LedState::BlinkSlow);
   } else {
     setLed(msg, LedId::S2, LedState::Off);
   }
 
   // ---- Emergency / mower-lifted LED ----
-  // Blink while a physical emergency condition is currently active (e.g. wheel tilted / lift
-  // sensor, stop button, collision). Once that condition clears but the emergency is still
-  // latched, switch to steady on until it is reset. Off when there is no emergency.
+  // Reference: slow blink = lifted or tilted, fast blink = stop button pressed. A latched emergency
+  // whose condition already cleared stays steady on until it is reset.
   const uint16_t emergency_reasons = status.emergency_reasons;
-  const bool condition_active =
-      (emergency_reasons & (EmergencyReason::STOP | EmergencyReason::LIFT | EmergencyReason::LIFT_MULTIPLE |
-                            EmergencyReason::COLLISION)) != 0;
+  const bool stop_pressed = (emergency_reasons & EmergencyReason::STOP) != 0;
+  const bool lift_active =
+      (emergency_reasons & (EmergencyReason::LIFT | EmergencyReason::LIFT_MULTIPLE | EmergencyReason::COLLISION)) != 0;
   const bool latched = (emergency_reasons & EmergencyReason::LATCH) != 0;
 
-  if (condition_active) {
-    setLed(msg, LedId::MowerLifted, LedState::BlinkFast);  // condition present (e.g. wheel tilted)
+  if (stop_pressed) {
+    setLed(msg, LedId::MowerLifted, LedState::BlinkFast);
+  } else if (lift_active) {
+    setLed(msg, LedId::MowerLifted, LedState::BlinkSlow);
   } else if (latched) {
     setLed(msg, LedId::MowerLifted, LedState::On);  // latched, condition cleared, awaiting reset
   } else {

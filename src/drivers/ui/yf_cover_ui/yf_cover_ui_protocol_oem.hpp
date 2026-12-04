@@ -101,6 +101,21 @@
  *    battery bar and the four HR LEDs a GPS quality bar (both growing MON->SUN / 2HR->8HR). This
  *    is the same meaning the OM protocol's LedId has, but its LED numbers differ - those follow
  *    kPinByLedNum[] of the C500 panel firmware, not this frame.
+ *  - What the lamps show follows the reference of the OM CoverUI firmware
+ *    (ClemensElflein/CoverUI, Firmware/CoverUI/YardForce/README.md, "Meaning of the LEDs"):
+ *
+ *      HR/GPS bar   4 stage GPS quality bar, blinks while there is no fix
+ *      WIRE/WLAN    GPS quality: on < 25 %, fast blink < 50 %, slow blink < 75 %, off above
+ *      BAT          on = empty (< 10 %)
+ *      CHARGE       on = fully charged, slow blink ~ 50 %, fast blink = empty, off = not docked
+ *      S1           on = ROS running (idle), slow = autonomous, fast = area recording,
+ *                   off = ROS not running
+ *      S2           slow = docking or record outline, fast = undocking or record obstacle
+ *      LIFTED       slow = lifted/tilted, fast = stop button pressed, on = latched emergency
+ *      MON..SUN     7 stage battery bar
+ *
+ *    The bars stay dark while docked (our addition, so a mower in its garage does not blink).
+ *    On the SA panel position 1 is the WLAN/Setup lamp and shows the GPS quality as well.
  *  - LED codes: the high nibble is the mode (1 = on, 2 = blink), the low nibble the blink period
  *    (0 = 500 ms, 1 = 250 ms, 2 = 125 ms). So 0x10 = on, 0x20 = 500 ms, 0x21 = 250 ms and
  *    0x22 = 125 ms blink; any other low nibble leaves the period unset. Index 18 of the 19 codes

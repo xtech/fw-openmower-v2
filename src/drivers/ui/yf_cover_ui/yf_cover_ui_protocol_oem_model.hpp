@@ -92,7 +92,7 @@ inline constexpr YFCoverUIButton OEM_KEYS_SA[] = {
  * @brief The known OEM panels.
  *
  * SA 9B/11L: 9 keys (4H 6H 8H 10H S1 S2 HOME LOCK PLAY) and 11 LEDs, order measured with the
- * position walk: 0 lifted, 1 setup (WiFi/pairing), 2 battery, 3 dock power, 4..7 = 4H 6H 8H 10H,
+ * position walk: 0 lifted, 1 WLAN/Setup (GPS quality), 2 battery, 3 dock power, 4..7 = 4H 6H 8H 10H,
  * 8 S1, 9 S2, 10 lock. The frame is 50 8B and the panel firmware takes at most 12 codes
  * (min(payload, 12)), so the 10B/12L variant has room for one more.
  * TODO(RE) The SA 10B/12L (the same plus a WLAN/"Setup" key and lamp, 12 codes) and the NX100i
@@ -128,10 +128,10 @@ inline constexpr OEMPanelModel OEM_MODELS[] = {
         0x508B,  // LED frame, 11 codes
         11,
         0,                      // lifted
-        OEMPanelModel::NO_POS,  // no separate "poor GPS"/WIRE lamp
+        1,                      // WLAN/Setup lamp = GPS quality (see the CoverUI FW reference)
         2,                      // battery
         3,                      // dock power
-        1,                      // setup (WiFi/pairing lamp)
+        OEMPanelModel::NO_POS,  // no separate pairing lamp on the 9B/11L
         4,                      // 4H..10H lamps
         7,
         8,                      // S1
