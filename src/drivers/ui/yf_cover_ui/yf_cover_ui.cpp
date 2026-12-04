@@ -404,7 +404,7 @@ void YFCoverUI::UpdatePresence() {
     if (info[0] != '\0') {
       ULOG_INFO("YFCoverUI: connected (%s)", info);
     } else {
-      ULOG_INFO("YFCoverUI: connected (UI firmware v%u)", protocol_impl_->Version());
+      ULOG_INFO("YFCoverUI: connected");  // the panel did not report an identity yet
     }
     return;
   }

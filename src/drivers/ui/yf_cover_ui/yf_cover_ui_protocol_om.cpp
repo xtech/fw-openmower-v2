@@ -21,6 +21,7 @@
 #include <EmergencyServiceBase.hpp>
 #include <HighLevelServiceBase.hpp>
 #include <cmath>
+#include <cstdio>
 
 #include "yf_cover_ui_led_state.hpp"
 
@@ -39,7 +40,7 @@ void YFCoverUIOMProtocol::Reset() {
   version_pending_ = false;
   started_ = false;
   open_ = false;
-  version_ = 0;
+  info_[0] = '\0';
 }
 
 void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now_ms) {
@@ -179,7 +180,8 @@ void YFCoverUIOMProtocol::HandleMessage(const uint8_t* buf, size_t len) {
 void YFCoverUIOMProtocol::HandleVersion(const msg_get_version* msg) {
   ULOG_DEBUG("YFCoverUI OM: version response, UI firmware v%u", msg->version);
   version_pending_ = false;  // reply received -> cancel the pending-timeout
-  version_ = msg->version;
+  // The panel reports major*100 + minor (FIRMWARE_VERSION 206 = 2.06), see its firmware.
+  snprintf(info_, sizeof(info_), "OM %u.%02u", (unsigned)(msg->version / 100U), (unsigned)(msg->version % 100U));
   open_ = true;
 }
 

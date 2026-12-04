@@ -192,11 +192,6 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   void OnRx(const uint8_t* data, size_t len) override;
   void Tick(const YFCoverUIStatus& status, uint32_t now_ms) override;
 
-  /** @return panel model/firmware string from the handshake, "" while unknown. */
-  const char* Info() const override {
-    return info_;
-  }
-
  private:
   /** @brief Handle one complete, checksum-verified frame. */
   void HandleFrame(const uint8_t* frame, size_t len);
@@ -249,8 +244,6 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   uint8_t unknown_head_len_ = 0;
   bool unknown_pending_ = false;
   uint32_t last_unknown_log_ms_ = 0;
-
-  char info_[32]{};  ///< model/version string from the handshake
 };
 
 }  // namespace xbot::driver::ui

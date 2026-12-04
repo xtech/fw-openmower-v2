@@ -122,19 +122,16 @@ class YFCoverUIProtocolBase {
     return open_;
   }
 
-  /** @return panel firmware version, 0 while unknown. */
-  uint16_t Version() const {
-    return version_;
-  }
-
   /**
-   * @return human readable panel identity, or "" while unknown.
+   * @return human readable panel identity, "" while unknown.
    *
-   * The OM protocol only knows a version number, the OEM panels report a model/version string
-   * during the handshake ("RM EC4_V1.00_2020(200930)"), which identifies the panel type.
+   * One identity for both families, so the driver has a single "connected" message: the OEM panels
+   * report their model string during the handshake ("RM EC4_V1.00_2020(210629)"), the OM panel
+   * reports a numeric firmware version which its implementation formats as "OM 2.06" (the panel
+   * encodes major*100 + minor, FIRMWARE_VERSION 206 = 2.06).
    */
-  virtual const char* Info() const {
-    return "";
+  const char* Info() const {
+    return info_;
   }
 
   /**
@@ -217,7 +214,7 @@ class YFCoverUIProtocolBase {
   bool probing_ = false;                               ///< see SetProbing()
   uint8_t frames_seen_ = 0;                            ///< see HasSeenFrame()
   bool open_ = false;                                  ///< panel answers
-  uint16_t version_ = 0;                               ///< panel firmware version
+  char info_[32]{};                                    ///< panel identity, filled by the implementation (see Info())
 };
 
 }  // namespace xbot::driver::ui
