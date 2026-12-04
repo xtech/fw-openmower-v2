@@ -27,37 +27,49 @@ struct Step {
   const uint8_t* expected;  ///< expected frame bytes, nullptr = match by match_id only
   uint8_t expected_len;     ///< length of the expected frame
   uint16_t match_id;        ///< if != 0: match any frame with this id (models differ in length)
-  const uint8_t* response;  ///< nullptr = built per attempt (PanelConfig, one frame per marker)
+  const uint8_t* response;  ///< nullptr = the PanelConfig reply (kConfigReply, one frame per marker)
   uint8_t response_len;
   bool completes;  ///< this answer ends the handshake
 };
 
-constexpr uint8_t kPing[] = {0x55, 0xAA, 0x03, 0x40, 0x01, 0x00, 0x43};
-constexpr uint8_t kExpectLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
-constexpr uint8_t kExpectLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
+// The fixed frames of the handshake. Only id and payload are written down here - sync bytes,
+// length byte and checksum come out of OEMFrameBytes, so they cannot drift apart.
+constexpr uint8_t kPingPayload[] = {0x00};
+constexpr OEMFrameBytes<1> kPing{OEMWireIdOf(OEMFrame::Ping), kPingPayload};
+constexpr OEMFrameBytes<0> kLink1{OEMWireIdOf(OEMFrame::LinkStep1)};
+constexpr OEMFrameBytes<0> kLink2{OEMWireIdOf(OEMFrame::LinkStep2)};
+constexpr OEMFrameBytes<0> kVersion{OEMWireIdOf(OEMFrame::Version)};
+/// Not a frame id (it is not in OEM_FRAME_IDS): the "handshake complete" marker.
+constexpr uint16_t kIdDone = 0x0000;
+constexpr OEMFrameBytes<0> kDone{kIdDone};
 
-constexpr uint8_t kReplyLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
-constexpr uint8_t kReplyLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
-constexpr uint8_t kReplyVersion[] = {0x55, 0xAA, 0x02, 0xFF, 0xFB, 0xFB};
-constexpr uint8_t kReplyDone[] = {0x55, 0xAA, 0x02, 0x00, 0x00, 0x01};
+/// The PanelConfig answers, one frame per known marker, built at compile time - so the runtime path
+/// is a single memcpy.
+struct ConfigReply {
+  uint8_t data[OEMFrameBytes<3>::SIZE * OEM_CONFIG_MARKER_COUNT]{};
+  uint8_t len = static_cast<uint8_t>(sizeof(data));
 
-// TODO(RE) measured: every handshake step has to be answered. Leaving one out makes the panel
-// repeat that step forever - without the ping answer the ping simply comes again every ~2 s, and
-// with the ping answered but no FF FF answer the panel repeats FF FF. So this is the minimum.
-//
-// Note: robot-interface has one more row (a repeated ping answered with a single 0x00 byte) that
-// "completes" the handshake. A lone 0x00 is not a valid frame, and the panel answered such garbage
-// with FF/FA in our captures - which looks like its error path (robot-interface noted "after some
-// kind of error, leds went off"). So the handshake is completed by the version ack instead.
+  constexpr ConfigReply() {
+    for (size_t n = 0; n < OEM_CONFIG_MARKER_COUNT; n++) {
+      const uint8_t payload[] = {OEM_CONFIG_MARKERS[n], 0x50, 0x20};
+      const OEMFrameBytes<3> frame{OEMWireIdOf(OEMFrame::PanelConfig), payload};
+      for (size_t i = 0; i < OEMFrameBytes<3>::SIZE; i++) data[n * OEMFrameBytes<3>::SIZE + i] = frame.data[i];
+    }
+  }
+};
+constexpr ConfigReply kConfigReply{};
+
 constexpr Step kHandshake[] = {
-    {kPing, sizeof(kPing), 0, kReplyLink1, sizeof(kReplyLink1), false},
-    {kExpectLink1, sizeof(kExpectLink1), 0, kReplyLink2, sizeof(kReplyLink2), false},
-    // The PanelConfig answer is built per attempt (the marker byte differs per model).
-    {kExpectLink2, sizeof(kExpectLink2), 0, nullptr, 0, false},
+    {kPing.data, kPing.size(), 0, kLink1.data, kLink1.size(), false},
+    // Link1 and Link2 are answered by echoing them, so expected and response are the same frame.
+    {kLink1.data, kLink1.size(), 0, kLink2.data, kLink2.size(), false},
+    // The PanelConfig reply is the only one that is not a single frame: it carries one candidate per
+    // known marker, and the panel picks the one it expects.
+    {kLink2.data, kLink2.size(), 0, nullptr, 0, false},
     // PanelConfig and version are matched by id: their length byte and payload differ per model.
-    {nullptr, 0, 0xFFFD, kReplyVersion, sizeof(kReplyVersion), false},
-    {nullptr, 0, 0xFFFB, kReplyVersion, sizeof(kReplyVersion), false},
-    {nullptr, 0, 0xFFFB, kReplyDone, sizeof(kReplyDone), true},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::PanelConfig), kVersion.data, kVersion.size(), false},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kVersion.data, kVersion.size(), false},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kDone.data, kDone.size(), true},
 };
 constexpr size_t kHandshakeSteps = sizeof(kHandshake) / sizeof(kHandshake[0]);
 static_assert(kHandshakeSteps <= 8, "sent_mask_ is a uint8_t");
@@ -98,13 +110,8 @@ OEMHandshakeResult OEMHandshake::OnFrame(const uint8_t* frame, size_t len, uint8
       result.reply_len = step.response_len;
     } else {
       // PanelConfig: one frame per known marker, the panel takes the one it expects.
-      uint8_t config_frame[9] = {OEM_SYNC0, OEM_SYNC1, 0x05, 0xFF, 0xFD, 0x00, 0x50, 0x20, 0x00};
-      for (size_t n = 0; n < OEM_CONFIG_MARKER_COUNT; n++) {
-        config_frame[5] = OEM_CONFIG_MARKERS[n];
-        config_frame[8] = OEMChecksum(config_frame, 8);
-        memcpy(&reply[n * sizeof(config_frame)], config_frame, sizeof(config_frame));
-        result.reply_len += sizeof(config_frame);
-      }
+      memcpy(reply, kConfigReply.data, kConfigReply.len);
+      result.reply_len = kConfigReply.len;
     }
 
     if (step.completes) {

@@ -9,8 +9,10 @@
 
 /**
  * @file yf_cover_ui_protocol_oem_frame.hpp
- * @brief The 55 AA framing of the YardForce OEM panels: checksum, frame ids and a reassembling
- * parser.
+ * @brief Framing of the YardForce OEM panels (55 AA ... checksum): constants, frame table and a
+ * reassembling parser.
+ *
+ * Split out of the protocol because it is pure logic: no services, no hardware, no logging.
  */
 
 #ifndef YF_COVER_UI_PROTOCOL_OEM_FRAME_HPP
@@ -40,7 +42,41 @@ constexpr size_t OEM_FRAME_OVERHEAD = 4;
 /**
  * @brief 8 bit additive checksum over @p len bytes (the frame's last byte is the checksum itself).
  */
-uint8_t OEMChecksum(const uint8_t* data, size_t len);
+constexpr uint8_t OEMChecksum(const uint8_t* data, const size_t len) {
+  uint16_t sum = 0;
+  for (size_t i = 0; i < len; i++) sum = static_cast<uint16_t>(sum + data[i]);
+  return static_cast<uint8_t>(sum & 0xFFU);
+}
+
+/**
+ * @brief A frame as bytes: sync bytes, length, id, @p PAILOAD_SIZE payload bytes and the checksum.
+ *
+ * The checksum, the length byte and the sync bytes are all derived, so a frame constant only names
+ * its id and its payload - the three things that are easy to get wrong by hand cannot drift apart.
+ */
+template <size_t PAYLOAD_SIZE>
+struct OEMFrameBytes {
+  static constexpr size_t SIZE = PAYLOAD_SIZE + 6U;
+
+  constexpr explicit OEMFrameBytes(const uint16_t id, const uint8_t* payload = nullptr) {
+    data[0] = OEM_SYNC0;
+    data[1] = OEM_SYNC1;
+    data[2] = static_cast<uint8_t>(PAYLOAD_SIZE + 2U);
+    data[3] = static_cast<uint8_t>(id >> 8);
+    data[4] = static_cast<uint8_t>(id & 0xFFU);
+    for (size_t i = 0; i < PAYLOAD_SIZE; i++) data[5 + i] = payload[i];
+    data[SIZE - 1] = OEMChecksum(data, SIZE - 1U);
+  }
+
+  constexpr const uint8_t* begin() const {
+    return data;
+  }
+  static constexpr uint8_t size() {
+    return static_cast<uint8_t>(SIZE);
+  }
+
+  uint8_t data[SIZE]{};
+};
 
 // ---- Frame ids -------------------------------------------------------------------------------
 
@@ -48,7 +84,7 @@ uint8_t OEMChecksum(const uint8_t* data, size_t len);
  * @brief The frames of the protocol, as a dense index.
  */
 enum class OEMFrame : uint8_t {
-  Ping,         ///< panel -> mainboard: "is a mainboard there?" (starts the handshake)
+  Ping,         ///< panel -> mainboard: "is a mainboard there?" - starts the handshake
   LinkStep1,    ///< handshake, no payload: each side answers by echoing the frame
   LinkStep2,    ///< handshake, no payload: like LinkStep1
   PanelConfig,  ///< handshake: 3 config bytes mainboard -> panel (battery profile)
@@ -57,7 +93,7 @@ enum class OEMFrame : uint8_t {
   KeyEvents,    ///< panel -> mainboard: key events, pushed when a key changes
   KeyStates,    ///< request (mainboard) and live key states (panel) - what we poll
   Leds,         ///< mainboard -> panel: LED codes, see the model descriptors
-  Status,       ///< mainboard -> panel: status frame; the panel answers it with a constant byte
+  Status,       ///< mainboard -> panel: status frame, the panel answers it with a constant byte
   PanelTick,    ///< panel -> mainboard: link keepalive, every ~600 ms
   COUNT,        ///< not a frame: the number of entries / the "unknown" result
 };
@@ -81,7 +117,7 @@ inline constexpr size_t OEM_FRAME_COUNT = sizeof(OEM_FRAME_IDS) / sizeof(OEM_FRA
 static_assert(OEM_FRAME_COUNT == static_cast<size_t>(OEMFrame::COUNT),
               "OEM_FRAME_IDS and OEMFrame must list the same frames");
 
-/// Debug bit of the first frame (OEMFrame::Ping); every further frame is one bit above.
+/// Debug bit of the first frame (OEMFrame::Ping), every further frame is one bit above.
 constexpr uint16_t OEM_DEBUG_FIRST_BIT = static_cast<uint16_t>(Debug::Ping);
 
 /// @return the Debug bit of a frame, 0 for OEMFrame::COUNT.
@@ -102,7 +138,7 @@ static_assert(OEMDebugBitForFrame(OEMFrame::Leds) == static_cast<uint16_t>(Debug
 static_assert(OEMDebugBitForFrame(OEMFrame::Status) == static_cast<uint16_t>(Debug::Status));
 static_assert(OEMDebugBitForFrame(OEMFrame::PanelTick) == static_cast<uint16_t>(Debug::PanelTick));
 
-/// @return the 16 bit frame id from a frame's payload (= frame + 3), big endian like the wire.
+/// @return the 16 bit frame id out of a payload (= frame + 3), big endian like the wire.
 constexpr uint16_t OEMFrameIdFrom(const uint8_t* payload) {
   return static_cast<uint16_t>((payload[0] << 8) | payload[1]);
 }
@@ -115,20 +151,22 @@ constexpr OEMFrame OEMFrameFrom(const uint16_t id) {
   return OEMFrame::COUNT;
 }
 
+/// @return the 16 bit id of a frame on the wire, 0 for OEMFrame::COUNT (which has none).
+constexpr uint16_t OEMWireIdOf(const OEMFrame frame) {
+  return (frame == OEMFrame::COUNT) ? 0U : OEM_FRAME_IDS[static_cast<size_t>(frame)];
+}
+
 // ---- Parser ----------------------------------------------------------------------------------
 
 /// @brief What went wrong while reassembling (the caller decides whether to log it).
 enum class OEMFrameError : uint8_t {
-  Overflow,     ///< the reassembly buffer is full, one byte was dropped
+  Overflow,     ///< the reassembly buffer was full, one byte was dropped
   BadLength,    ///< length byte does not fit into a frame
-  BadChecksum,  ///< frame received, checksum mismatch -> resync
+  BadChecksum,  ///< complete frame, but the checksum does not match -> resync
 };
 
 /**
  * @brief Reassembles frames out of the received byte stream.
- *
- * Callbacks are plain function pointers with a context instead of etl::delegate, so the parser has
- * no ETL dependency and can be compiled on the host.
  */
 class OEMFrameParser {
  public:
@@ -144,13 +182,14 @@ class OEMFrameParser {
   }
 
  private:
-  /** @brief Hand out one complete frame (returns false when more bytes are needed). */
+  /** @brief Hand out one complete frame; @return false when more bytes are needed. */
   bool ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error);
+  /** @brief Skip one byte, keeping the rest of the buffer. */
   void DropFirstByte();
 
   uint8_t buf_[OEM_FRAME_CAPACITY]{};
   size_t len_ = 0;
-  size_t frame_len_ = 0;  ///< length of the frame ParseBuffered() just handed out
+  size_t frame_len_ = 0;  ///< length of the frame ParseBuffered() just accepted
 };
 
 }  // namespace xbot::driver::ui

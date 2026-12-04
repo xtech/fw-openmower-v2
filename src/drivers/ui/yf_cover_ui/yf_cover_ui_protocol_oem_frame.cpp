@@ -18,12 +18,6 @@
 
 namespace xbot::driver::ui {
 
-uint8_t OEMChecksum(const uint8_t* data, size_t len) {
-  uint16_t sum = 0;
-  for (size_t i = 0; i < len; i++) sum = static_cast<uint16_t>(sum + data[i]);
-  return static_cast<uint8_t>(sum & 0xFFU);
-}
-
 void OEMFrameParser::Feed(const uint8_t* data, size_t len, void* ctx, const FrameFn on_frame, const ErrorFn on_error) {
   for (size_t i = 0; i < len; i++) {
     if (len_ >= sizeof(buf_)) {
