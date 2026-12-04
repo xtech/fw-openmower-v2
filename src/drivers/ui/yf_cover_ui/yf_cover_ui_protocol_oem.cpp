@@ -22,112 +22,14 @@
 #include <cstdio>
 #include <cstring>
 
+#include "yf_cover_ui_led_state.hpp"
+
 namespace xbot::driver::ui {
 
 namespace {
 
-/**
- * @brief One handshake step: the frame the panel sends and our answer.
- *
- * @c match_len limits how many leading frame bytes are compared (0 = the whole frame). The model
- * string differs between panel models, so its rows only match the "FF FB" header.
- */
-struct HandshakeStep {
-  const uint8_t* expected;  ///< expected frame bytes, nullptr = match by match_id only
-  uint8_t expected_len;     ///< length of the expected frame
-  uint16_t match_id;        ///< if != 0: match any frame with this id (needed where models differ)
-  const uint8_t* response;  ///< nullptr = built per attempt (PanelConfig, marker byte)
-  uint8_t response_len;
-  bool completes;  ///< this answer ends the handshake
-};
+// ---- Protocol constants ----------------------------------------------------------------------
 
-/**
- * @brief Frame ids of the protocol: the 16 bit value payload[0] << 8 | payload[1].
- *
- * Names and meanings come from the traffic captures and from the panel firmware (flash dump of the
- * C500A controller); the header comment of this file has the full picture.
- */
-enum class FrameId : uint16_t {
-  Ping = 0x4001,         ///< panel -> mainboard: "is a mainboard there?" (starts the handshake)
-  LinkStep1 = 0xFFFF,    ///< handshake, no payload: each side answers by echoing the frame
-  LinkStep2 = 0xFFFE,    ///< handshake, no payload: like LinkStep1
-  PanelConfig = 0xFFFD,  ///< handshake: 3 config bytes mainboard -> panel (battery profile)
-  Version = 0xFFFB,      ///< handshake: model/firmware string, panel -> mainboard
-  LostLink = 0xFFFA,     ///< panel -> mainboard: "the link is gone, you stopped talking to me"
-  KeyEvents = 0x5062,    ///< panel -> mainboard: key events, pushed when a key changes
-  KeyStates = 0x5063,    ///< request (mainboard) and live key states (panel) - what we poll
-  Leds = 0x508E,         ///< mainboard -> panel: 19 LED codes, see the LED code table above
-  Status = 0x5084,       ///< mainboard -> panel: status frame; the panel answers it with a
-                         ///< single constant byte (13 - meaning unknown, see TODO(RE))
-  PanelTick = 0x501D,    ///< panel -> mainboard: link keepalive, every ~600 ms
-};
-
-/// @brief Frame id of a frame, taken from its payload (= frame + 3).
-constexpr FrameId GetFrameId(const uint8_t* payload) {
-  return static_cast<FrameId>(static_cast<uint16_t>((payload[0] << 8) | payload[1]));
-}
-
-/// @return the Debug bit of a frame id, 0 if it has no own bit.
-constexpr uint16_t DebugBitForFrame(const FrameId id) {
-  switch (id) {
-    case FrameId::Ping: return static_cast<uint16_t>(Debug::Ping);
-    case FrameId::LinkStep1: return static_cast<uint16_t>(Debug::LinkStep1);
-    case FrameId::LinkStep2: return static_cast<uint16_t>(Debug::LinkStep2);
-    case FrameId::PanelConfig: return static_cast<uint16_t>(Debug::PanelConfig);
-    case FrameId::Version: return static_cast<uint16_t>(Debug::Version);
-    case FrameId::LostLink: return static_cast<uint16_t>(Debug::LostLink);
-    case FrameId::KeyEvents: return static_cast<uint16_t>(Debug::KeyEvents);
-    case FrameId::KeyStates: return static_cast<uint16_t>(Debug::KeyStates);
-    case FrameId::Leds: return static_cast<uint16_t>(Debug::Leds);
-    case FrameId::Status: return static_cast<uint16_t>(Debug::Status);
-    case FrameId::PanelTick: return static_cast<uint16_t>(Debug::PanelTick);
-    default: return 0;
-  }
-}
-
-constexpr uint8_t kPing[] = {0x55, 0xAA, 0x03, 0x40, 0x01, 0x00, 0x43};
-constexpr uint8_t kExpectLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
-constexpr uint8_t kExpectLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
-
-constexpr uint8_t kReplyLink1[] = {0x55, 0xAA, 0x02, 0xFF, 0xFF, 0xFF};
-constexpr uint8_t kReplyLink2[] = {0x55, 0xAA, 0x02, 0xFF, 0xFE, 0xFE};
-constexpr uint8_t kReplyVersion[] = {0x55, 0xAA, 0x02, 0xFF, 0xFB, 0xFB};
-constexpr uint8_t kReplyDone[] = {0x55, 0xAA, 0x02, 0x00, 0x00, 0x01};
-
-/**
- * @brief Marker byte the panel expects in the PanelConfig (FF FD) frame.
- *
- * Model specific, and it is not just a sanity check: the panel firmware compares the byte against
- * its own constant and enables parts of its display with it. 6 on a C500A (RM EC4), 3 on an SA
- * (RM ECOW) - without 3 the SA panel never refreshes its LEDs (its refresh task checks the flag the
- * compare sets). Both values are therefore sent on every handshake: a panel ignores the marker it
- * does not expect, so the wrong one is harmless.
- */
-constexpr uint8_t kConfigMarkers[] = {0x06, 0x03};
-constexpr size_t kConfigMarkerCount = sizeof(kConfigMarkers) / sizeof(kConfigMarkers[0]);
-
-// TODO(RE) measured: every handshake step has to be answered. Leaving one out makes the panel
-// repeat that step forever - without the ping answer the ping simply comes again every ~2 s, and
-// with the ping answered but no FF FF answer the panel repeats FF FF. So this is the minimum.
-
-// Note: robot-interface has one more row (a repeated ping answered with a single 0x00 byte) that
-// "completes" the handshake. A lone 0x00 is not a valid frame, and the panel answered such garbage
-// with FF/FA in our captures - which looks like its error path (robot-interface noted "after some
-// kind of error, leds went off"). So the handshake is completed by the version ack instead.
-constexpr HandshakeStep kHandshake[] = {
-    {kPing, sizeof(kPing), 0, kReplyLink1, sizeof(kReplyLink1), false},
-    {kExpectLink1, sizeof(kExpectLink1), 0, kReplyLink2, sizeof(kReplyLink2), false},
-    // The PanelConfig answer is built per attempt (the marker byte differs per model).
-    {kExpectLink2, sizeof(kExpectLink2), 0, nullptr, 0, false},
-    // PanelConfig and version are matched by id: their length byte and payload differ per model.
-    {nullptr, 0, 0xFFFD, kReplyVersion, sizeof(kReplyVersion), false},
-    {nullptr, 0, 0xFFFB, kReplyVersion, sizeof(kReplyVersion), false},
-    {nullptr, 0, 0xFFFB, kReplyDone, sizeof(kReplyDone), true},
-};
-constexpr size_t kHandshakeSteps = sizeof(kHandshake) / sizeof(kHandshake[0]);
-static_assert(kHandshakeSteps <= 8, "handshake_sent_mask_ is a uint8_t");
-
-/// No frame for this long means the panel is gone (the real keepalive interval is unknown).
 constexpr uint32_t PANEL_TIMEOUT_MS = 3000;
 
 /// Cycle of the cyclic mainboard frames. TODO(RE): the original mainboard used ~75 ms.
@@ -172,12 +74,21 @@ void SetLed(uint8_t* codes, const uint8_t pos, const uint8_t code) {
   codes[pos] = code;
 }
 
-/// @brief Set every segment of a bar to the same code (e.g. blink the whole bar); NO_POS = no bar.
-void SetPanelBar(uint8_t* codes, const uint8_t first, const uint8_t last, const uint8_t code) {
-  if (first == OEMPanelModel::NO_POS || last == OEMPanelModel::NO_POS) return;
-  const int step = (first > last) ? -1 : 1;
-  const int segments = (first > last) ? (first - last + 1) : (last - first + 1);
-  for (int i = 0; i < segments; i++) codes[first + step * i] = code;
+/// @return the LED frame code of a lamp mode (see the code table above).
+constexpr uint8_t CodeFor(const LedMode mode) {
+  switch (mode) {
+    case LedMode::On: return LED_ON;
+    case LedMode::BlinkSlow: return LED_BLINK_SLOW;
+    case LedMode::BlinkFast: return LED_BLINK_FAST;
+    default: return LED_OFF;
+  }
+}
+
+/// @brief Write one segment (0 = first) of the model's GPS bar; models without a bar ignore it.
+void SetBarSegment(uint8_t* codes, const OEMPanelModel& m, const uint8_t index, const uint8_t code) {
+  if (m.gps_bar_first == OEMPanelModel::NO_POS || m.gps_bar_last == OEMPanelModel::NO_POS) return;
+  const int step = (m.gps_bar_first > m.gps_bar_last) ? -1 : 1;
+  codes[m.gps_bar_first + step * index] = code;
 }
 
 /**
@@ -204,9 +115,8 @@ constexpr uint8_t kStatusFrame[] = {0x55, 0xAA, 0x05, 0x50, 0x84, 0x00, 0xFF, 0x
 // ============================================================================
 
 void YFCoverUIOEMProtocol::Reset() {
-  rx_len_ = 0;
-  handshake_sent_mask_ = 0;
-  handshake_done_ = false;
+  parser_.Reset();
+  handshake_.Reset();
   open_ = false;
   info_[0] = '\0';
   // The model stays: it is only ever replaced by a version frame of the panel in use.
@@ -319,7 +229,7 @@ void YFCoverUIOEMProtocol::SendFrameWithId(const uint16_t id) {
   tx_frame_[2] = 0x02;
   tx_frame_[3] = static_cast<uint8_t>(id >> 8);
   tx_frame_[4] = static_cast<uint8_t>(id & 0xFFU);
-  tx_frame_[5] = Checksum(tx_frame_, 5);
+  tx_frame_[5] = OemChecksum(tx_frame_, 5);
   Send(tx_frame_, 6);
 }
 
@@ -328,95 +238,25 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
   const OEMPanelModel& m = *model_;
   for (uint8_t& code : led_codes_) code = LED_OFF;
 
-  // ---- High-level state ----
-  constexpr uint8_t SUBSTATE_SHIFT = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_SHIFT);
-  constexpr uint8_t STATE_MASK = static_cast<uint8_t>((1 << SUBSTATE_SHIFT) - 1);
-  constexpr uint8_t SUBSTATE_MASK = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_MASK);
-  const auto main_state = static_cast<HighLevelStatus>(status.high_level & STATE_MASK);
-  const auto sub_state = static_cast<HighLevelStatus>((status.high_level >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
-  const bool docked = (main_state == HighLevelStatus::IDLE);
-  const bool battery_known = status.battery_pct >= 0.0f;
+  // What the lamps show is protocol independent (see yf_cover_ui_led_state); here it is only mapped
+  // onto the LED positions of this panel model.
+  const YFCoverUILedState leds = BuildLedState(status);
 
-  // ---- Battery / charging ----
-  // The reference (CoverUI FW) drives the charging lamp from the state of charge: on = fully
-  // charged, slow blink = around half, fast blink = empty, off = not docked. The charge current is
-  // only used while the state of charge is unknown.
-  if (status.adapter_volts > 20.0f) {  // docked (adapter present)
-    if (battery_known) {
-      if (status.battery_pct >= 0.95f) {
-        SetLed(led_codes_, m.pos_charge, LED_ON);
-      } else if (status.battery_pct >= 0.45f) {
-        SetLed(led_codes_, m.pos_charge, LED_BLINK_SLOW);
-      } else {
-        SetLed(led_codes_, m.pos_charge, LED_BLINK_FAST);
-      }
-    } else if (status.charge_current > 0.5f) {
-      SetLed(led_codes_, m.pos_charge, LED_BLINK_FAST);
-    } else if (status.charge_current > 0.05f) {
-      SetLed(led_codes_, m.pos_charge, LED_BLINK_SLOW);
-    } else {
-      SetLed(led_codes_, m.pos_charge, LED_ON);
-    }
+  SetLed(led_codes_, m.pos_charge, CodeFor(leds.charge));
+  SetLed(led_codes_, m.pos_battery_low, CodeFor(leds.battery_low));
+  SetLed(led_codes_, m.pos_poor_gps, CodeFor(leds.gps_lamp));
+  SetLed(led_codes_, m.pos_s1, CodeFor(leds.s1));
+  SetLed(led_codes_, m.pos_s2, CodeFor(leds.s2));
+  SetLed(led_codes_, m.pos_lifted, CodeFor(leds.lifted));
+
+  // 4 segment GPS quality bar (blinks as a whole without a fix)
+  for (uint8_t i = 0; i < YFCoverUIBar::SEGMENTS; i++) {
+    const uint8_t code = leds.gps_bar.blink ? LED_BLINK_FAST : ((i < leds.gps_bar.lit) ? LED_ON : LED_OFF);
+    SetBarSegment(led_codes_, m, i, code);
   }
 
-  // "Battery low" lamp (on = empty) and the battery bar (physical MON..SUN on a C500A)
-  SetLed(led_codes_, m.pos_battery_low, (battery_known && status.battery_pct < 0.10f) ? LED_ON : LED_OFF);
-  if (battery_known) FillPanelBar(led_codes_, m.battery_bar_first, m.battery_bar_last, status.battery_pct);
-
-  // ---- GPS quality: 4 segment bar and the Wire/WLAN lamp ----
-  // Reference: the bar is a 4 stage GPS quality bar that blinks without a fix, and the Wire (WLAN on
-  // the SA panels) lamp grades the reception: on < 25 %, fast blink < 50 %, slow blink < 75 %,
-  // off above. The bar stays dark while docked, so a mower in its garage does not blink all day.
-  const float gps = status.gps_quality;
-  if (docked) {
-    FillPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, 0.0f);
-  } else if (gps < 0.25f) {
-    SetPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, LED_BLINK_FAST);  // poor / no fix
-  } else {
-    FillPanelBar(led_codes_, m.gps_bar_first, m.gps_bar_last, gps);
-  }
-
-  if (gps < 0.25f) {
-    SetLed(led_codes_, m.pos_poor_gps, LED_ON);  // no fix counts as the worst stage
-  } else if (gps < 0.50f) {
-    SetLed(led_codes_, m.pos_poor_gps, LED_BLINK_FAST);
-  } else if (gps < 0.75f) {
-    SetLed(led_codes_, m.pos_poor_gps, LED_BLINK_SLOW);
-  }
-
-  // ---- S1 = ROS state, S2 = ROS sub state ----
-  // Reference: S1 on = running (idle), slow blink = autonomous, fast blink = area recording,
-  // off = ROS not running. S2 slow blink = docking or record outline, fast blink = undocking or
-  // record obstacle, off = idle or mowing.
-  switch (main_state) {
-    case HighLevelStatus::IDLE: SetLed(led_codes_, m.pos_s1, LED_ON); break;
-    case HighLevelStatus::AUTONOMOUS: SetLed(led_codes_, m.pos_s1, LED_BLINK_SLOW); break;
-    case HighLevelStatus::RECORDING: SetLed(led_codes_, m.pos_s1, LED_BLINK_FAST); break;
-    default: break;  // UNKNOWN = ROS is not running (yet) -> off
-  }
-
-  if (main_state == HighLevelStatus::AUTONOMOUS &&
-      (sub_state == HighLevelStatus::SUBSTATE_2 || sub_state == HighLevelStatus::SUBSTATE_3)) {
-    SetLed(led_codes_, m.pos_s2,
-           (sub_state == HighLevelStatus::SUBSTATE_2) ? LED_BLINK_SLOW : LED_BLINK_FAST);  // docking / undocking
-  } else if (main_state == HighLevelStatus::RECORDING) {
-    SetLed(led_codes_, m.pos_s2,
-           (sub_state == HighLevelStatus::SUBSTATE_2) ? LED_BLINK_FAST : LED_BLINK_SLOW);  // obstacle / outline
-  }
-
-  // ---- Emergency ----
-  // Reference: slow blink = lifted or tilted, fast blink = stop button pressed. A latched emergency
-  // whose condition already cleared stays steady on until it is reset.
-  const uint16_t reasons = status.emergency_reasons;
-  const bool stop_pressed = (reasons & EmergencyReason::STOP) != 0;
-  const bool lift_active =
-      (reasons & (EmergencyReason::LIFT | EmergencyReason::LIFT_MULTIPLE | EmergencyReason::COLLISION)) != 0;
-  if (stop_pressed) {
-    SetLed(led_codes_, m.pos_lifted, LED_BLINK_FAST);
-  } else if (lift_active) {
-    SetLed(led_codes_, m.pos_lifted, LED_BLINK_SLOW);
-  } else if (reasons & EmergencyReason::LATCH) {
-    SetLed(led_codes_, m.pos_lifted, LED_ON);  // latched, condition cleared, awaiting reset
+  if (leds.battery_bar_valid) {
+    FillPanelBar(led_codes_, m.battery_bar_first, m.battery_bar_last, leds.battery_bar_fill);
   }
 }
 
@@ -430,7 +270,7 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
   tx_frame_[4] = static_cast<uint8_t>(model_->led_frame_id & 0xFFU);
   for (size_t i = 0; i < count; i++) tx_frame_[5 + i] = codes[i];
   const size_t len = 5 + count + 1;
-  tx_frame_[len - 1] = Checksum(tx_frame_, len - 1U);
+  tx_frame_[len - 1] = OemChecksum(tx_frame_, len - 1U);
 
   // Only log the frame when its content changes, 100 ms frames would flood the log. The codes are
   // compared, not an XOR of them: a bar that goes from 3 to 5 segments changes two bytes from 0x00
@@ -450,68 +290,26 @@ void YFCoverUIOEMProtocol::SendLedFrame(const uint8_t* codes) {
 // ============================================================================
 
 void YFCoverUIOEMProtocol::OnRx(const uint8_t* data, size_t len) {
-  for (size_t i = 0; i < len; i++) {
-    if (rx_len_ >= sizeof(rx_buf_)) {
-      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: RX buffer overflow, dropping one byte");
-      DropFirstByte();
-    }
-    rx_buf_[rx_len_++] = data[i];
-    ParseBuffered();
-  }
+  parser_.Feed(data, len, this, &YFCoverUIOEMProtocol::FrameThunk, &YFCoverUIOEMProtocol::ErrorThunk);
 }
 
-void YFCoverUIOEMProtocol::ParseBuffered() {
-  while (rx_len_ > 0) {
-    // A frame has to start with 55 AA; drop anything that cannot be the start of one.
-    if (rx_buf_[0] != SYNC0) {
-      DropFirstByte();
-      continue;
-    }
-    if (rx_len_ == 1) return;  // wait for the second sync byte
-    if (rx_buf_[1] != SYNC1) {
-      DropFirstByte();
-      continue;
-    }
-    if (rx_len_ < 3) return;  // wait for the length byte
-
-    const size_t frame_len = static_cast<size_t>(rx_buf_[2]) + 4U;
-    if (frame_len > sizeof(rx_buf_)) {
-      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: implausible frame length 0x%02X, resyncing", rx_buf_[2]);
-      DropFirstByte();
-      continue;
-    }
-    if (rx_len_ < frame_len) return;  // frame not complete yet
-
-    if (Checksum(rx_buf_, frame_len - 1U) != rx_buf_[frame_len - 1U]) {
-      if (!IsProbing()) ULOG_WARNING("YFCoverUI OEM: checksum mismatch (len 0x%02X), resyncing", rx_buf_[2]);
-      DropFirstByte();
-      continue;
-    }
-
-    HandleFrame(rx_buf_, frame_len);
-
-    // Consume the frame, keep whatever arrived behind it.
-    const size_t rest = rx_len_ - frame_len;
-    if (rest > 0) memmove(rx_buf_, rx_buf_ + frame_len, rest);
-    rx_len_ = rest;
-  }
+void YFCoverUIOEMProtocol::FrameThunk(void* ctx, const uint8_t* frame, size_t len) {
+  static_cast<YFCoverUIOEMProtocol*>(ctx)->HandleFrame(frame, len);
 }
 
-void YFCoverUIOEMProtocol::DropFirstByte() {
-  if (rx_len_ == 0) return;
-  memmove(rx_buf_, rx_buf_ + 1, rx_len_ - 1U);
-  rx_len_--;
+void YFCoverUIOEMProtocol::ErrorThunk(void* ctx, const OemFrameError error) {
+  auto* self = static_cast<YFCoverUIOEMProtocol*>(ctx);
+  if (self->IsProbing()) return;  // garbage from the other family, not worth a warning
+  switch (error) {
+    case OemFrameError::Overflow: ULOG_WARNING("YFCoverUI OEM: RX buffer overflow, dropping one byte"); break;
+    case OemFrameError::BadLength: ULOG_WARNING("YFCoverUI OEM: implausible frame length, resyncing"); break;
+    case OemFrameError::BadChecksum: ULOG_WARNING("YFCoverUI OEM: checksum mismatch, resyncing"); break;
+  }
 }
 
 // ============================================================================
 // Frame handling
 // ============================================================================
-
-uint8_t YFCoverUIOEMProtocol::Checksum(const uint8_t* data, size_t len) {
-  uint16_t sum = 0;
-  for (size_t i = 0; i < len; i++) sum = static_cast<uint16_t>(sum + data[i]);
-  return static_cast<uint8_t>(sum & 0xFFU);
-}
 
 void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, size_t len) const {
   char line[64 * 3 + 1];
@@ -530,16 +328,16 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   const uint8_t* payload = frame + 3;
   const size_t payload_len = len - 4U;
   if (payload_len < 2) {
-    if (!handshake_done_) TryHandshakeReply(frame, len);
+    if (!handshake_.Done()) AnswerHandshake(frame, len);
     return;
   }
 
-  const FrameId id = GetFrameId(payload);
+  const OemFrameId id = OemGetFrameId(payload);
 
   // A ping is no sign of life: a panel that reboots pings, and counting that as a keepalive kept the
   // link "open" while the panel was waiting for a handshake (see the timeout in Tick()).
-  if (id != FrameId::Ping) frame_pending_ = true;
-  const uint16_t bit = DebugBitForFrame(id);
+  if (id != OemFrameId::Ping) frame_pending_ = true;
+  const uint16_t bit = OemDebugBitForFrame(id);
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawRx)) {
     LogFrame("RX", frame, len);
   }
@@ -552,8 +350,8 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     // shortcut when no handshake is in progress: a panel that answers our key polls while it is
     // restarting its own handshake would otherwise mark the half done handshake as complete, and the
     // panel would never be sent its LED enable (the PanelConfig frame) again.
-    if (!handshake_done_ && handshake_sent_mask_ == 0) {
-      handshake_done_ = true;
+    if (!handshake_.Done() && !handshake_.InProgress()) {
+      handshake_.MarkDone();
       open_ = true;
       unknown_pending_ = false;
       if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake already done (key frame received)");
@@ -564,25 +362,25 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
 
   switch (id) {
     // Handshake frames are answered by TryHandshakeReply() below - they are no "unknown" frames.
-    case FrameId::Ping:
-    case FrameId::LinkStep1:
-    case FrameId::LinkStep2:
-    case FrameId::PanelConfig: break;
+    case OemFrameId::Ping:
+    case OemFrameId::LinkStep1:
+    case OemFrameId::LinkStep2:
+    case OemFrameId::PanelConfig: break;
 
     // The panel reports its model / firmware string while handshaking.
-    case FrameId::Version: StoreInfo(payload + 2, payload_len - 2); break;
+    case OemFrameId::Version: StoreInfo(payload + 2, payload_len - 2); break;
 
     // "the link is gone": the panel's complaint while we are silent.
-    case FrameId::LostLink:
+    case OemFrameId::LostLink:
       if (DebugEnabled(Debug::LostLink) || DebugEnabled(Debug::Frames)) {
         ULOG_INFO("YFCoverUI OEM: panel reports a lost link");
       }
       break;
 
     // Known frames that need no handling here.
-    case FrameId::Leds:       // mainboard -> panel, we never receive it
-    case FrameId::Status:     // the panel's answer to our status frame
-    case FrameId::PanelTick:  // the panel's keepalive
+    case OemFrameId::Leds:       // mainboard -> panel, we never receive it
+    case OemFrameId::Status:     // the panel's answer to our status frame
+    case OemFrameId::PanelTick:  // the panel's keepalive
       break;
 
     default:
@@ -596,7 +394,7 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   // ping does not count as a sign of life (see frame_pending_ above), so the link times out and the
   // driver restarts the detection, which answers the next ping with a fresh handshake.
 
-  if (!handshake_done_) TryHandshakeReply(frame, len);
+  if (!handshake_.Done()) AnswerHandshake(frame, len);
 }
 
 bool YFCoverUIOEMProtocol::IsKeyFrame(const uint16_t id, bool& from_events) {
@@ -652,54 +450,23 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
   }
 }
 
-void YFCoverUIOEMProtocol::TryHandshakeReply(const uint8_t* frame, size_t len) {
-  for (size_t i = 0; i < kHandshakeSteps; i++) {
-    const HandshakeStep& step = kHandshake[i];
-    if (step.match_id != 0) {
-      // Matched by id only, so the model specific length byte and payload do not matter.
-      if (len < 5 || GetFrameId(frame + 3) != static_cast<FrameId>(step.match_id)) continue;
-    } else {
-      if (len != step.expected_len || memcmp(frame, step.expected, step.expected_len) != 0) continue;
-    }
+void YFCoverUIOEMProtocol::AnswerHandshake(const uint8_t* frame, size_t len) {
+  uint8_t reply[OemHandshake::MAX_REPLY];
+  const OemHandshakeResult result = handshake_.OnFrame(frame, len, reply);
 
-    // The panel restarts its handshake whenever an answer did not arrive in time (or was not
-    // accepted), so a repeated first frame means "new attempt": forget the answers of the previous
-    // one.
-    if (i == 0 && handshake_sent_mask_ != 0) {
-      handshake_sent_mask_ = 0;
-      ULOG_INFO("YFCoverUI OEM: panel restarted the handshake, answering again");
-    }
-    if (handshake_sent_mask_ & (1U << i)) continue;  // already answered in this attempt
+  if (result.restarted) ULOG_INFO("YFCoverUI OEM: panel restarted the handshake, answering again");
+  if (result.reply_len == 0) return;
 
-    handshake_sent_mask_ |= static_cast<uint8_t>(1U << i);
+  const uint16_t bit = OemDebugBitForFrame(OemGetFrameId(reply + 3));
+  if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
+    LogFrame("TX", reply, result.reply_len);
+  }
+  Send(reply, result.reply_len);
 
-    // The PanelConfig frame carries a model specific marker byte, so one frame per known marker is
-    // sent (see kConfigMarkers).
-    uint8_t config_frame[9] = {SYNC0, SYNC1, 0x05, 0xFF, 0xFD, 0x00, 0x50, 0x20, 0x00};
-    const size_t sent = (step.response != nullptr) ? 1U : kConfigMarkerCount;
-
-    for (size_t n = 0; n < sent; n++) {
-      config_frame[5] = kConfigMarkers[n];
-      config_frame[8] = Checksum(config_frame, 8);
-
-      const uint8_t* response = (step.response != nullptr) ? step.response : config_frame;
-      const size_t response_len = (step.response != nullptr) ? step.response_len : sizeof(config_frame);
-
-      const FrameId reply_id = GetFrameId(response + 3);
-      const uint16_t bit = DebugBitForFrame(reply_id);
-      if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
-        LogFrame("TX", response, response_len);
-      }
-      Send(response, response_len);
-    }
-
-    if (step.completes) {
-      handshake_done_ = true;
-      open_ = true;
-      unknown_pending_ = false;
-      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
-    }
-    return;
+  if (result.completed) {
+    open_ = true;
+    unknown_pending_ = false;
+    if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
   }
 }
 

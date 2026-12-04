@@ -160,6 +160,8 @@
 #include <cstdint>
 
 #include "yf_cover_ui_protocol.hpp"
+#include "yf_cover_ui_protocol_oem_frame.hpp"
+#include "yf_cover_ui_protocol_oem_handshake.hpp"
 #include "yf_cover_ui_protocol_oem_model.hpp"
 
 namespace xbot::driver::ui {
@@ -174,10 +176,10 @@ namespace xbot::driver::ui {
  */
 class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
  public:
-  static constexpr uint8_t SYNC0 = 0x55;  ///< Frame sync byte 1
-  static constexpr uint8_t SYNC1 = 0xAA;  ///< Frame sync byte 2
+  static constexpr uint8_t SYNC0 = OEM_SYNC0;  ///< Frame sync byte 1
+  static constexpr uint8_t SYNC1 = OEM_SYNC1;  ///< Frame sync byte 2
   /// Longest frame seen so far is 31 bytes (the model/version frame, len = 0x1B).
-  static constexpr size_t MAX_FRAME_SIZE = 40;
+  static constexpr size_t MAX_FRAME_SIZE = OEM_MAX_FRAME_SIZE;
   /// Largest LED frame of the known models (C500A: 19 codes) and largest key frame (13 positions).
   static constexpr size_t MAX_LEDS = 19;
   static constexpr size_t MAX_KEYS = 13;
@@ -196,16 +198,13 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   }
 
  private:
-  /** @brief Checksum over the given bytes (see the file comment). */
-  static uint8_t Checksum(const uint8_t* data, size_t len);
-  /** @brief Parse as many complete frames as the reassembly buffer holds. */
-  void ParseBuffered();
-  /** @brief Throw away the first buffered byte (resync after garbage). */
-  void DropFirstByte();
   /** @brief Handle one complete, checksum-verified frame. */
   void HandleFrame(const uint8_t* frame, size_t len);
-  /** @brief Answer a handshake frame if it matches the next table entry. */
-  void TryHandshakeReply(const uint8_t* frame, size_t len);
+  /** @brief Answer a handshake frame if it matches the next step of the handshake table. */
+  void AnswerHandshake(const uint8_t* frame, size_t len);
+  /** @brief Parser callbacks (plain function pointers, so the parser stays host testable). */
+  static void FrameThunk(void* ctx, const uint8_t* frame, size_t len);
+  static void ErrorThunk(void* ctx, OemFrameError error);
   /** @brief Log a frame as "<dir> len=<n> <hex>", payload limited to keep the log readable. */
   void LogFrame(const char* direction, const uint8_t* data, size_t len) const;
   /** @brief Remember an unknown frame so Tick() can report it (rate limited). */
@@ -225,19 +224,17 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   /** @brief Send a payload-less frame with the given id. */
   void SendFrameWithId(uint16_t id);
 
-  uint8_t rx_buf_[MAX_FRAME_SIZE]{};  ///< reassembly buffer (one frame)
-  size_t rx_len_ = 0;
+  OemFrameParser parser_;                           ///< reassembles frames out of the received byte stream
+  OemHandshake handshake_;                          ///< answers the panel driven handshake
   uint8_t tx_frame_[MAX_FRAME_SIZE]{};              ///< TX scratch (RAM, so it is usable for DMA)
   uint8_t led_codes_[MAX_LEDS]{};                   ///< LED codes of the current LED frame
   size_t walk_position_ = static_cast<size_t>(-1);  ///< TODO(RE) LED position walk step
   uint32_t walk_start_ms_ = 0;                      ///< TODO(RE) when the walk started
   const OEMPanelModel* model_ = nullptr;            ///< panel model, set from the version frame
   bool model_reported_ = false;                     ///< the model was logged / "unknown" was logged
-  uint8_t handshake_sent_mask_ = 0;                 ///< bit per handshake table entry already answered
-  bool handshake_done_ = false;
-  bool frame_pending_ = false;  ///< a frame arrived since the last Tick()
-  uint32_t last_frame_ms_ = 0;  ///< when the last frame arrived (panel watchdog)
-  bool cycle_started_ = false;  ///< cyclic mainboard frames started
+  bool frame_pending_ = false;                      ///< a frame arrived since the last Tick()
+  uint32_t last_frame_ms_ = 0;                      ///< when the last frame arrived (panel watchdog)
+  bool cycle_started_ = false;                      ///< cyclic mainboard frames started
   uint32_t last_cycle_ms_ = 0;
   uint16_t cycle_count_ = 0;
   uint8_t last_led_codes_[MAX_LEDS]{};  ///< last logged LED codes, to log changed frames only

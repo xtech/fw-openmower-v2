@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "yf_cover_ui_led_state.hpp"
 #include "yf_cover_ui_protocol.hpp"
 
 namespace xbot::driver::ui {
@@ -213,6 +214,19 @@ struct msg_set_hl_state {
 #pragma pack(pop)
 
 // ---- LED helper functions ----
+
+/**
+ * @brief Map a protocol independent lamp mode onto this protocol's LED state.
+ * @param mode Lamp mode from the shared LED state (see yf_cover_ui_led_state.hpp).
+ */
+constexpr LedState StateFor(const LedMode mode) {
+  switch (mode) {
+    case LedMode::On: return LedState::On;
+    case LedMode::BlinkSlow: return LedState::BlinkSlow;
+    case LedMode::BlinkFast: return LedState::BlinkFast;
+    default: return LedState::Off;
+  }
+}
 
 /**
  * @brief Set a single LED state in the leds bitmask.

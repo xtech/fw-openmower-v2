@@ -196,6 +196,20 @@ class YFCoverUI : public InputDriver {
   static void ThreadHelper(void* instance);
   void ThreadFunc();
 
+  // ---- Comms loop, one step per iteration (see ThreadFunc) ----
+  /** @brief Read the DMA ring and hand the new bytes to the active protocol (or the detection). */
+  void DrainRx(eventmask_t evt);
+  /** @return the current time on a wrap safe millisecond clock (see the .cpp). */
+  uint32_t UpdateMsClock();
+  /** @brief Flush the pending raw RX hex dump line once per second. */
+  void UpdateRawDump(uint32_t now_ms);
+  /** @brief Log link changes and restart the detection when the panel is gone. */
+  void UpdatePresence();
+  /** @brief Drop a detected family that never completes its handshake. */
+  void CheckDetectionDeadline(uint32_t now_ms);
+  /** @brief Report "something is talking but no link" (rate limited). */
+  void UpdateNoLinkReport(uint32_t now_ms, systime_t probe_start);
+
   /** @brief Make @p impl the active protocol implementation after a successful detection. */
   void ActivateProtocol(YFCoverUIProtocolBase* impl);
   /** @brief Forget the detected family and the implementation state (after a link loss). */
@@ -217,13 +231,6 @@ class YFCoverUI : public InputDriver {
   void DebugAppend(const uint8_t* data, size_t len);
   /** @brief Log the pending dump line; @p force also flushes a partially filled one. */
   void DebugFlush(bool force);
-  /**
-   * @brief Parse a "debug" config value into a Debug mask.
-   *
-   * Accepts "off"/"0", "all"/"on", a number (decimal or 0x...) or a comma separated list of the
-   * bit names (e.g. "ping,version,rawrx"), see Debug in yf_cover_ui_protocol.hpp.
-   */
-  static bool ParseDebugMask(const char* text, uint16_t& mask);
 
   // ---- Protocol events ----
   void OnPanelButton(uint8_t button_id, bool pressed, uint8_t press_duration);

@@ -28,7 +28,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "yf_cover_ui_protocol.hpp"
+#include "yf_cover_ui_types.hpp"
 
 namespace xbot::driver::ui {
 

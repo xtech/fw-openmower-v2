@@ -23,6 +23,8 @@
 #include <services.hpp>
 #include <ulog_rate_limit.hpp>
 
+#include "yf_cover_ui_debug.hpp"
+
 namespace xbot::driver::ui {
 
 using namespace xbot::driver::input;
@@ -43,35 +45,6 @@ static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
 // Events signaled from the UART ISRs to the comms thread.
 static constexpr eventmask_t EVT_RX_DMA_WRAP = (1U << 0);    ///< DMA receive buffer full / wrapped
 static constexpr eventmask_t EVT_RX_CHAR_MATCH = (1U << 1);  ///< 0x00 COBS delimiter received
-
-// Debug output selection: the names accepted by the "debug" input config entry, see Debug.
-struct DebugBitName {
-  const char* name;
-  Debug bit;
-};
-static constexpr DebugBitName DEBUG_BITS[] = {
-    {"rawrx", Debug::RawRx},         {"rawtx", Debug::RawTx},
-    {"unknown", Debug::Unknown},     {"frames", Debug::Frames},
-    {"ping", Debug::Ping},           {"linkstep1", Debug::LinkStep1},
-    {"linkstep2", Debug::LinkStep2}, {"panelconfig", Debug::PanelConfig},
-    {"version", Debug::Version},     {"lostlink", Debug::LostLink},
-    {"keyevents", Debug::KeyEvents}, {"keystates", Debug::KeyStates},
-    {"leds", Debug::Leds},           {"status", Debug::Status},
-    {"paneltick", Debug::PanelTick},
-};
-static constexpr uint16_t DEBUG_ALL = 0x7FFF;  ///< all defined bits
-
-/** @brief Case insensitive comparison of a name against a (not terminated) config token. */
-static bool DebugNameMatches(const char* token, size_t len, const char* name) {
-  size_t i = 0;
-  for (; i < len; i++) {
-    if (name[i] == '\0') return false;
-    char a = token[i];
-    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-    if (a != name[i]) return false;
-  }
-  return name[i] == '\0';
-}
 
 /**
  * @brief GPS quality 0..1 (negative = no fix), derived from the local GPS service.
@@ -343,123 +316,142 @@ void YFCoverUI::ThreadFunc() {
   // Registry name, so the stack watermark report shows "YFCoverUI" instead of "noname".
   chRegSetThreadName("YFCoverUI");
 
-  // Start of the observation window for the "no panel link" report (see the check further down).
+  // Start of the observation window for the "no panel link" report (see UpdateNoLinkReport()).
   const systime_t probe_start = chVTGetSystemTimeX();
 
   while (true) {
-    // --- Wait for RX events; the timeout paces the protocol tick ---
+    // The RX events wake us early, the timeout paces the protocol tick.
     const eventmask_t evt = chEvtWaitAnyTimeout(EVT_RX_DMA_WRAP | EVT_RX_CHAR_MATCH, TIME_MS2I(LOOP_PERIOD_MS));
 
-    // --- Drain newly received DMA bytes ---
-    // EVT_RX_DMA_WRAP signals that rxend_cb fired and re-armed the DMA buffer.
-    // Handle the wrap explicitly from the event rather than inferring it from NDTR: by the time
-    // NDTR is read, re-arming has already reset it, so received_so_far >= rx_seen_len_ even
-    // after a wrap, making the NDTR-delta inference unreliable.
-    if (evt & EVT_RX_DMA_WRAP) {
-      FeedRx(dma_rx_buffer_ + rx_seen_len_, DMA_RX_BUFFER_SIZE - rx_seen_len_);
-      rx_seen_len_ = 0;
-    }
-    const uint32_t ndtr_now = uart_->dmarx->stream->NDTR;
-    if (ndtr_now <= DMA_RX_BUFFER_SIZE) {
-      const size_t received_so_far = DMA_RX_BUFFER_SIZE - ndtr_now;
-      if (received_so_far > rx_seen_len_) {
-        FeedRx(dma_rx_buffer_ + rx_seen_len_, received_so_far - rx_seen_len_);
-        rx_seen_len_ = received_so_far;
-      }
-    }
-
-    // --- Wrap safe millisecond clock ---
-    // TIME_I2MS() of the absolute tick counter wraps after ~5 days, and not at the uint32_t
-    // millisecond boundary the protocols' difference arithmetic assumes. Accumulating the tick
-    // deltas (keeping the remainder) gives a clock that wraps at 2^32 ms as they expect.
-    constexpr uint32_t TICKS_PER_MS = CH_CFG_ST_FREQUENCY / 1000U;
-    const uint32_t ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
-    const uint32_t tick_delta = ticks - last_ticks_;
-    last_ticks_ = ticks;
-    tick_ms_acc_ += tick_delta / TICKS_PER_MS;
-    tick_frac_ += tick_delta % TICKS_PER_MS;
-    if (tick_frac_ >= TICKS_PER_MS) {
-      tick_frac_ -= TICKS_PER_MS;
-      tick_ms_acc_++;
-    }
-    const uint32_t now_ms = tick_ms_acc_;
-
-    // --- Diagnostics: flush the pending RX hex dump line once per second ---
-    // Outside the protocol branch: rawrx has to work while the family is still unknown.
-    if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
-      if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
-      if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
-        DebugFlush(true);
-        debug_flush_ms_ = now_ms;
-      }
-    } else if (debug_len_ > 0) {
-      debug_len_ = 0;  // switched off: drop the partial line
-      debug_flush_ms_ = 0;
-    }
+    DrainRx(evt);
+    const uint32_t now_ms = UpdateMsClock();
+    UpdateRawDump(now_ms);
 
     if (protocol_impl_ != nullptr) {
-      // --- Let the protocol do its work (periodic frames, presence poll, timeouts) ---
-      const YFCoverUIStatus status = BuildStatus();
-      protocol_impl_->Tick(status, now_ms);
-
-      // --- Panel presence, logged on changes only ---
-      const bool open = protocol_impl_->IsOpen();
-      if (open != ui_available_.load()) {
-        ui_available_.store(open);
-        if (open) {
-          ui_present_.store(true);
-          // One line per link - it carries the panel identity, so the protocols keep their own
-          // frame logging behind the debug mask.
-          const char* info = protocol_impl_->Info();
-          if (info[0] != '\0') {
-            ULOG_INFO("YFCoverUI: connected (%s)", info);
-          } else {
-            ULOG_INFO("YFCoverUI: connected (UI firmware v%u)", protocol_impl_->Version());
-          }
-        } else {
-          ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
-          emergency_state_.store(0);
-          UpdateEmergencyInputs();
-          ReleaseButtonInputs();
-          // Back to detection: a panel that gets swapped or re-flashed is picked up again without
-          // a reboot (the next frame decides the family).
-          RestartDetection();
-        }
-      }
-
-      // --- A family that never completes its handshake gets a deadline ---
-      // Without it one frame from a panel that then lost power would pin the detection to that
-      // family forever, and a different panel would never be picked up.
-      if (protocol_impl_ != selected_impl_) {
-        selected_impl_ = protocol_impl_;
-        selected_ms_ = now_ms;
-      } else if (!open && static_cast<uint32_t>(now_ms - selected_ms_) >= SELECT_DEADLINE_MS) {
-        ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
-                  (unsigned)SELECT_DEADLINE_MS);
-        selected_impl_ = nullptr;
-        RestartDetection();
-      }
+      // Let the protocol do its work (periodic frames, presence poll, timeouts).
+      protocol_impl_->Tick(BuildStatus(), now_ms);
+      UpdatePresence();
+      CheckDetectionDeadline(now_ms);
     } else {
       selected_impl_ = nullptr;
     }
 
-    // --- No panel link, but something is talking: tell the user, at most every UNIDENTIFIED_LOG_MS ---
-    // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
-    // unplugged) stays silent instead of logging "0 bytes received" forever. The first report comes
-    // after a full interval, so a panel that is simply still handshaking does not trigger it.
-    if (rx_activity_ && !ui_available_.load() && chVTTimeElapsedSinceX(probe_start) >= TIME_MS2I(UNIDENTIFIED_LOG_MS) &&
-        (last_no_link_log_ms_ == 0 || static_cast<uint32_t>(now_ms - last_no_link_log_ms_) >= UNIDENTIFIED_LOG_MS)) {
-      rx_activity_ = false;
-      last_no_link_log_ms_ = now_ms;
-      if (protocol_impl_ == nullptr) {
-        ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, family not recognised)",
-                     (unsigned long)rx_bytes_total_);
-      } else {
-        const char* type = (protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OM";
-        ULOG_WARNING("YFCoverUI: %s panel talking but no link (%lu bytes received)", type,
-                     (unsigned long)rx_bytes_total_);
-      }
+    UpdateNoLinkReport(now_ms, probe_start);
+  }
+}
+
+void YFCoverUI::DrainRx(const eventmask_t evt) {
+  // EVT_RX_DMA_WRAP signals that rxend_cb fired and re-armed the DMA buffer. Handle the wrap
+  // explicitly from the event rather than inferring it from NDTR: by the time NDTR is read,
+  // re-arming has already reset it, so received_so_far >= rx_seen_len_ even after a wrap, making
+  // the NDTR-delta inference unreliable.
+  if (evt & EVT_RX_DMA_WRAP) {
+    FeedRx(dma_rx_buffer_ + rx_seen_len_, DMA_RX_BUFFER_SIZE - rx_seen_len_);
+    rx_seen_len_ = 0;
+  }
+
+  const uint32_t ndtr_now = uart_->dmarx->stream->NDTR;
+  if (ndtr_now <= DMA_RX_BUFFER_SIZE) {
+    const size_t received_so_far = DMA_RX_BUFFER_SIZE - ndtr_now;
+    if (received_so_far > rx_seen_len_) {
+      FeedRx(dma_rx_buffer_ + rx_seen_len_, received_so_far - rx_seen_len_);
+      rx_seen_len_ = received_so_far;
     }
+  }
+}
+
+uint32_t YFCoverUI::UpdateMsClock() {
+  // TIME_I2MS() of the absolute tick counter wraps after ~5 days, and not at the uint32_t
+  // millisecond boundary the protocols' difference arithmetic assumes. Accumulating the tick deltas
+  // (keeping the remainder) gives a clock that wraps at 2^32 ms as they expect.
+  constexpr uint32_t TICKS_PER_MS = CH_CFG_ST_FREQUENCY / 1000U;
+  const uint32_t ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
+  const uint32_t tick_delta = ticks - last_ticks_;
+  last_ticks_ = ticks;
+  tick_ms_acc_ += tick_delta / TICKS_PER_MS;
+  tick_frac_ += tick_delta % TICKS_PER_MS;
+  if (tick_frac_ >= TICKS_PER_MS) {
+    tick_frac_ -= TICKS_PER_MS;
+    tick_ms_acc_++;
+  }
+  return tick_ms_acc_;
+}
+
+void YFCoverUI::UpdateRawDump(const uint32_t now_ms) {
+  // Outside the protocol branch on purpose: rawrx has to work while the family is still unknown.
+  if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
+    if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
+    if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+      DebugFlush(true);
+      debug_flush_ms_ = now_ms;
+    }
+  } else if (debug_len_ > 0) {
+    debug_len_ = 0;  // switched off: drop the partial line
+    debug_flush_ms_ = 0;
+  }
+}
+
+void YFCoverUI::UpdatePresence() {
+  const bool open = protocol_impl_->IsOpen();
+  if (open == ui_available_.load()) return;
+
+  ui_available_.store(open);
+  if (open) {
+    ui_present_.store(true);
+    // One line per link - it carries the panel identity, so the protocols keep their own frame
+    // logging behind the debug mask.
+    const char* info = protocol_impl_->Info();
+    if (info[0] != '\0') {
+      ULOG_INFO("YFCoverUI: connected (%s)", info);
+    } else {
+      ULOG_INFO("YFCoverUI: connected (UI firmware v%u)", protocol_impl_->Version());
+    }
+    return;
+  }
+
+  ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
+  emergency_state_.store(0);
+  UpdateEmergencyInputs();
+  ReleaseButtonInputs();
+  // Back to detection: a panel that gets swapped or re-flashed is picked up again without a reboot
+  // (the next frame decides the family).
+  RestartDetection();
+}
+
+void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ms) {
+  // A family that never completes its handshake gets a deadline: without it one frame from a panel
+  // that then lost power would pin the detection to that family forever.
+  if (protocol_impl_ == nullptr) return;
+  if (protocol_impl_ != selected_impl_) {
+    selected_impl_ = protocol_impl_;
+    selected_ms_ = now_ms;
+    return;
+  }
+  if (protocol_impl_->IsOpen()) return;
+  if (static_cast<uint32_t>(now_ms - selected_ms_) < SELECT_DEADLINE_MS) return;
+
+  ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
+            (unsigned)SELECT_DEADLINE_MS);
+  selected_impl_ = nullptr;
+  RestartDetection();
+}
+
+void YFCoverUI::UpdateNoLinkReport(const uint32_t now_ms, const systime_t probe_start) {
+  // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
+  // unplugged) stays silent instead of logging "0 bytes received" forever. The first report comes
+  // after a full interval, so a panel that is simply still handshaking does not trigger it.
+  if (!rx_activity_ || ui_available_.load()) return;
+  if (chVTTimeElapsedSinceX(probe_start) < TIME_MS2I(UNIDENTIFIED_LOG_MS)) return;
+  if (last_no_link_log_ms_ != 0 && static_cast<uint32_t>(now_ms - last_no_link_log_ms_) < UNIDENTIFIED_LOG_MS) return;
+
+  rx_activity_ = false;
+  last_no_link_log_ms_ = now_ms;
+  if (protocol_impl_ == nullptr) {
+    ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, family not recognised)",
+                 (unsigned long)rx_bytes_total_);
+  } else {
+    const char* type = (protocol_impl_->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OM";
+    ULOG_WARNING("YFCoverUI: %s panel talking but no link (%lu bytes received)", type, (unsigned long)rx_bytes_total_);
   }
 }
 
@@ -513,57 +505,6 @@ void YFCoverUI::DebugFlush(const bool force) {
   line[pos] = '\0';
   ULOG_INFO("YFCoverUI RX (%lu): %s", (unsigned long)rx_bytes_total_, line);
   debug_len_ = 0;
-}
-
-bool YFCoverUI::ParseDebugMask(const char* text, uint16_t& mask) {
-  mask = 0;
-  if (text == nullptr || text[0] == '\0') return false;
-
-  const size_t length = strlen(text);
-  if (DebugNameMatches(text, length, "off") || strcmp(text, "0") == 0) return true;  // = silent
-  if (DebugNameMatches(text, length, "all") || DebugNameMatches(text, length, "on")) {
-    mask = DEBUG_ALL;
-    return true;
-  }
-
-  // A plain number (decimal unless it is written as hex).
-  if (text[0] >= '0' && text[0] <= '9') {
-    char* end = nullptr;
-    // Base 10 by default: strtoul(..., 0) would read "010" as octal 8 and reject "08".
-    const int base = (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) ? 16 : 10;
-    const unsigned long value = strtoul(text, &end, base);
-    if (end != nullptr && *end == '\0') {
-      mask = static_cast<uint16_t>(value & DEBUG_ALL);
-      return true;
-    }
-  }
-
-  // Otherwise a comma separated list of names, e.g. "ping,version,rawrx".
-  const char* token = text;
-  while (*token != '\0') {
-    const char* comma = strchr(token, ',');
-    size_t len = (comma != nullptr) ? static_cast<size_t>(comma - token) : strlen(token);
-    while (len > 0 && *token == ' ') {  // trim
-      token++;
-      len--;
-    }
-    while (len > 0 && token[len - 1] == ' ') len--;
-
-    if (len > 0) {
-      bool found = false;
-      for (const DebugBitName& entry : DEBUG_BITS) {
-        if (DebugNameMatches(token, len, entry.name)) {
-          mask |= static_cast<uint16_t>(entry.bit);
-          found = true;
-          break;
-        }
-      }
-      if (!found) return false;
-    }
-    if (comma == nullptr) break;
-    token = comma + 1;
-  }
-  return mask != 0;
 }
 
 void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {

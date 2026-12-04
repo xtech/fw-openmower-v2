@@ -154,8 +154,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         src/drivers/sound/sound_synth.cpp
         # YardForce Cover UI driver (yf_cover_ui — YardForce 500 panel via UART7)
         src/drivers/ui/yf_cover_ui/yf_cover_ui.cpp
+        src/drivers/ui/yf_cover_ui/yf_cover_ui_debug.cpp
+        src/drivers/ui/yf_cover_ui/yf_cover_ui_led_state.cpp
         src/drivers/ui/yf_cover_ui/yf_cover_ui_protocol_om.cpp
         src/drivers/ui/yf_cover_ui/yf_cover_ui_protocol_oem.cpp
+        src/drivers/ui/yf_cover_ui/yf_cover_ui_protocol_oem_frame.cpp
+        src/drivers/ui/yf_cover_ui/yf_cover_ui_protocol_oem_handshake.cpp
         # Sabo driver
         src/drivers/ui/SaboCoverUI/sabo_cover_ui_cabo_driver_base.cpp
         src/drivers/ui/SaboCoverUI/sabo_cover_ui_controller.cpp
