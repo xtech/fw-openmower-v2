@@ -16,11 +16,15 @@
 #ifndef YF_COVER_UI_TYPES_HPP
 #define YF_COVER_UI_TYPES_HPP
 
+#include <drivers/gps/gps_driver.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
 namespace xbot::driver::ui {
+
+using driver::gps::GpsRtkMode;  // The GPS driver's RTK stage
 
 /**
  * @brief Selects what the protocols write to the log (bitmask, 0 = silent, the default).
@@ -133,15 +137,16 @@ inline bool YFCoverUIButtonFromName(const char* text, YFCoverUIButton& button) {
  * Built by the driver once per comms loop iteration.
  */
 struct YFCoverUIStatus {
-  float battery_volts = 0;         ///< Battery voltage [V]
-  float adapter_volts = 0;         ///< Adapter / charge voltage [V]
-  float charge_current = 0;        ///< Charge current [A]
-  float battery_pct = -1.0f;       ///< State of charge 0..1, negative = unknown
-  uint8_t high_level = 0;          ///< HighLevelStatus: mode in bits 0–5, substate in bits 6–7
-  float gps_quality = -1.0f;       ///< GPS quality 0..1, negative = no fix
-  uint16_t emergency_reasons = 0;  ///< EmergencyReason bitmask (see EmergencyServiceBase.hpp)
-  bool rain = false;               ///< Rain detected by the panel's sensor
-  bool sound_available = false;    ///< Board has a sound chip
+  float battery_volts = 0;                    ///< Battery voltage [V]
+  float adapter_volts = 0;                    ///< Adapter / charge voltage [V]
+  float charge_current = 0;                   ///< Charge current [A]
+  float battery_pct = -1.0f;                  ///< State of charge 0..1, negative = unknown
+  uint8_t high_level = 0;                     ///< HighLevelStatus: mode in bits 0–5, substate in bits 6–7
+  float gps_quality = -1.0f;                  ///< GPS quality 0..1 (accuracy based), negative = no fix
+  GpsRtkMode gps_rtk = GpsRtkMode::RTK_NONE;  ///< RTK stage of that fix (see GpsDriver)
+  uint16_t emergency_reasons = 0;             ///< EmergencyReason bitmask (see EmergencyServiceBase.hpp)
+  bool rain = false;                          ///< Rain detected by the panel's sensor
+  bool sound_available = false;               ///< Board has a sound chip
 };
 
 }  // namespace xbot::driver::ui

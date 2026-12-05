@@ -49,23 +49,25 @@ static constexpr eventmask_t EVT_RX_CHAR_MATCH = (1U << 1);  ///< 0x00 COBS deli
 /**
  * @brief GPS quality 0..1 (negative = no fix), derived from the local GPS service.
  *
- * The high level's quality value only exists while ROS is running, so the panel would stay dark
- * during the 30-40 s before ROS comes up. This mapping gives the 4 segment GPS bar something to
- * show as soon as the receiver has a fix: 0.25 for a 2D fix, up to 0.75 for a 3D fix with many
- * satellites and 1.0 for an RTK fix.
+ * Same measure the high level uses: the horizontal accuracy relative to the accuracy ROS still
+ * drives with (MowerLogic's max_position_accuracy, 0.2 m). We take it from our own receiver instead
+ * of from the high level service because that is where ROS gets its position from anyway, and
+ * because the high level value does not exist during the 30-40 s before ROS is up - the panel would
+ * show the worst stage until then.
  */
 static float LocalGpsQuality() {
   using GpsState = xbot::driver::gps::GpsDriver::GpsState;
-  const GpsState& state = gps_service.GetGpsState();
-  // The driver keeps fix_type/rtk_type from the last solution, so a lost fix only shows up in the
-  // validity flag - without it the panel would keep a full GPS bar after the fix is gone.
-  if (!state.position_valid || state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
-  if (state.rtk_type == GpsState::RTK_FIX) return 1.0f;
-  if (state.rtk_type == GpsState::RTK_FLOAT) return 0.75f;
-  if (state.fix_type == GpsState::FIX_2D) return 0.25f;
+  // Below this accuracy ROS considers the position usable and maps it to 100 %.
+  constexpr float MAX_POSITION_ACCURACY_M = 0.2f;
 
-  const uint8_t satellites = (state.num_sv > 12) ? 12 : state.num_sv;
-  return 0.25f + 0.5f * static_cast<float>(satellites) / 12.0f;  // 0.25 .. 0.75
+  // A lost fix only shows up here: the driver keeps fix_type/rtk_type from the last solution.
+  if (!gps_service.IsGpsStateValid()) return -1.0f;
+
+  const GpsState& state = gps_service.GetGpsState();
+  if (state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
+
+  const float accuracy = static_cast<float>(state.position_h_accuracy);
+  return 1.0f - fminf(1.0f, accuracy / MAX_POSITION_ACCURACY_M);
 }
 
 // ============================================================================
@@ -529,9 +531,10 @@ YFCoverUIStatus YFCoverUI::BuildStatus() const {
 
   // Mode in bits 0-5, substate in bits 6-7 (see HighLevelStatus)
   status.high_level = static_cast<uint8_t>(high_level_service.GetStateId());
-  // 0..1 fraction (negative = no fix) from the local GPS receiver, so the bar also works before
-  // ROS (and its high level service) is up.
+  // Accuracy based quality from the local receiver (negative = no fix), plus the RTK stage it came
+  // from: without an RTK fix the panel shows the bar blinking instead of the accuracy.
   status.gps_quality = LocalGpsQuality();
+  status.gps_rtk = gps_service.GetGpsRtkMode();
 
   status.emergency_reasons = emergency_service.GetEmergencyReasons();
   status.rain = rain_detected_.load();

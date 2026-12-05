@@ -83,35 +83,41 @@ enum class LedState : uint8_t {
 };
 
 // ---- Bit masks ----
-// Plain constexpr values instead of enum classes on purpose: they are AND'ed/OR'ed everywhere, an
-// enum class would only add casts. Same style as EmergencyReason in the service layer.
+
+// Unscoped enums in a namespace, the same form the IDL generator produces.
 
 /** @brief msg_event_emergency.state / msg_set_ll_status.emergency_bitmask */
 namespace EmergencyBit {
-constexpr uint8_t Latch = 0b00001;  ///< Latched emergency
-constexpr uint8_t Stop1 = 0b00010;  ///< Stop button 1
-constexpr uint8_t Stop2 = 0b00100;  ///< Stop button 2
-constexpr uint8_t Lift1 = 0b01000;  ///< Lift sensor / wheel lifted
-constexpr uint8_t Lift2 = 0b10000;  ///< Lift sensor 2 / extended lift detection
+enum Value : uint8_t {
+  Latch = 1 << 0,  ///< Latched emergency
+  Stop1 = 1 << 1,  ///< Stop button 1
+  Stop2 = 1 << 2,  ///< Stop button 2
+  Lift1 = 1 << 3,  ///< Lift sensor / wheel lifted
+  Lift2 = 1 << 4,  ///< Lift sensor 2 / extended lift detection
+};
 }  // namespace EmergencyBit
 
 /** @brief msg_event_subscribe.topic_bitmask */
 namespace Topic {
-constexpr uint8_t Leds = 1 << 0;      ///< Subscribe to LED update messages
-constexpr uint8_t LLStatus = 1 << 1;  ///< Subscribe to low-level status messages
-constexpr uint8_t HLState = 1 << 2;   ///< Subscribe to high-level state messages
+enum Value : uint8_t {
+  Leds = 1 << 0,      ///< Subscribe to LED update messages
+  LLStatus = 1 << 1,  ///< Subscribe to low-level status messages
+  HLState = 1 << 2,   ///< Subscribe to high-level state messages
+};
 }  // namespace Topic
 
 /** @brief msg_set_ll_status.status_bitmask */
 namespace LLStatusBit {
-constexpr uint8_t Initialized = 1 << 0;  ///< Firmware setup finished, other bits are meaningful
-constexpr uint8_t RaspiPower = 1 << 1;   ///< High level (Raspberry) is running
-constexpr uint8_t Charging = 1 << 2;     ///< Charging active
-constexpr uint8_t Free = 1 << 3;         ///< Reserved (ESC shutdown on the old low level)
-constexpr uint8_t Rain = 1 << 4;         ///< Rain detected
-constexpr uint8_t SoundAvail = 1 << 5;   ///< Board has a sound chip
-constexpr uint8_t SoundBusy = 1 << 6;    ///< Sound is currently playing
-constexpr uint8_t UiAvail = 1 << 7;      ///< Cover UI panel is responding
+enum Value : uint8_t {
+  Initialized = 1 << 0,  ///< Firmware setup finished, other bits are meaningful
+  RaspiPower = 1 << 1,   ///< High level (Raspberry) is running
+  Charging = 1 << 2,     ///< Charging active
+  Free = 1 << 3,         ///< Reserved (ESC shutdown on the old low level)
+  Rain = 1 << 4,         ///< Rain detected
+  SoundAvail = 1 << 5,   ///< Board has a sound chip
+  SoundBusy = 1 << 6,    ///< Sound is currently playing
+  UiAvail = 1 << 7,      ///< Cover UI panel is responding
+};
 }  // namespace LLStatusBit
 
 // ---- Message structures (packed, CRC-16 over all bytes except the crc field itself) ----
@@ -250,7 +256,8 @@ inline void setLed(struct msg_set_leds& msg, const LedId led, const LedState sta
  * @param highest LedId of the top segment; the bar grows towards (@p highest - @p count + 1).
  * @param count   number of segments of the bar.
  * @param lit     number of lit segments, 0..@p count.
- * @param state   what a lit segment gets (On for a normal bar).
+ * @param state   what a lit segment gets (On for a normal bar, BlinkSlow/BlinkFast to blink the
+ *                whole bar: then pass @p lit = @p count).
  */
 inline void setBar(struct msg_set_leds& msg, const LedId highest, const uint8_t count, const uint8_t lit,
                    const LedState state = LedState::On) {
@@ -258,11 +265,6 @@ inline void setBar(struct msg_set_leds& msg, const LedId highest, const uint8_t 
     const auto led = static_cast<LedId>(static_cast<uint8_t>(highest) - i);
     setLed(msg, led, (i < lit) ? state : LedState::Off);
   }
-}
-
-/// @brief Blink all @p count segments of a bar, e.g. "no GPS fix at all".
-inline void setBarBlink(struct msg_set_leds& msg, const LedId highest, const uint8_t count) {
-  setBar(msg, highest, count, count, LedState::BlinkFast);
 }
 
 /**

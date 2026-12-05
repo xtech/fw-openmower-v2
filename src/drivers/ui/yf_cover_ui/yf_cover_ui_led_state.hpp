@@ -40,12 +40,12 @@ enum class LedMode : uint8_t {
   BlinkFast = 3,  ///< ~250 ms
 };
 
-/// @brief One 4 segment bar (GPS quality), either proportional or blinking as a whole.
+/// @brief One 4 segment bar (GPS quality): either proportional or blinking as a whole.
 struct YFCoverUIBar {
   static constexpr uint8_t SEGMENTS = 4;
 
-  uint8_t lit = 0;     ///< number of lit segments 0..SEGMENTS (only used when !blink)
-  bool blink = false;  ///< blink all segments (no or poor reception)
+  uint8_t lit = 0;              ///< number of lit segments 0..SEGMENTS (only used with mode On)
+  LedMode mode = LedMode::Off;  ///< Off = dark, On = lit per @p lit, BlinkSlow/BlinkFast = all blink
 };
 
 /**

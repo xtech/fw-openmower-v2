@@ -9,7 +9,7 @@
 
 /**
  * @file yf_cover_ui.hpp
- * @brief Driver for the YardForce Cover UI (yf_cover_ui) panel on the YardForce 500 mower.
+ * @brief Driver for the YardForce Cover UI (yf_cover_ui) panel on a YardForce mower.
  *
  * The panel hangs on UART7 (115200 8N1). There is no protocol configuration: both known panel
  * families talk on their own, so the driver listens from boot on and picks the family from the
@@ -85,9 +85,7 @@ class YFCoverUI : public InputDriver {
    *
    * Configures the UART at 115200 baud (with a character-match interrupt on the COBS 0x00
    * delimiter), arms continuous DMA reception, and spawns the communication thread. Using the
-   * UART driver (rather than the Serial driver) keeps the firmware peripheral-agnostic: a board
-   * variant only has to pass a different UARTDriver* (e.g. &UARTD7) without needing a different
-   * ChibiOS build.
+   * UART driver (rather than the Serial driver) keeps the firmware peripheral-agnostic.
    * Must be called from InitPlatform() before the scheduler starts.
    *
    * @param uart  Pointer to the ChibiOS UARTDriver (e.g. &UARTD7).
@@ -123,10 +121,10 @@ class YFCoverUI : public InputDriver {
    *               case insensitive. Both protocols use the same ids.
    *
    * Driver wide settings come as "id"/"value" pairs:
-   *  - "id":"hall_mux", "value":"om"|"oem_idc"    → hall sensor source on carrier boards with
-   *               the OEM IDC plug (v1.2.0+).
-   *  - "id":"debug", "value":<Debug mask>         → protocol debug output, see Debug in
-   *               yf_cover_ui_protocol.hpp ("off" by default).
+   *  - "id":"hall_mux", "value":"om"|"oem_idc" → hall sensor source on carrier boards with
+   *                                              the OEM IDC plug (v1.2.0+).
+   *  - "id":"debug", "value":<Debug mask>      → protocol debug output, see Debug in
+   *                                              yf_cover_ui_protocol.hpp ("off" by default).
    */
   bool OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key, lwjson_stream_type_t type,
                           Input& input) override;
@@ -146,12 +144,11 @@ class YFCoverUI : public InputDriver {
   etl::atomic<bool> ui_present_{false};      ///< latched: true once the panel has responded at least once
   etl::atomic<uint8_t> emergency_state_{0};  ///< Last emergency bitmask reported by the panel
   etl::atomic<bool> rain_detected_{false};
-  // Comms loop period. The protocols do their timing on top of this; a faster loop stays a
-  // one-line change here.
+  // Comms loop period. The protocols do their timing on top of this; a faster loop stays a one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
   static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Interval of the "no panel link" log
   /// A detected family has to complete its handshake within this, else detection starts over.
-  static constexpr uint32_t SELECT_DEADLINE_MS = 15000;
+  static constexpr uint32_t SELECT_DEADLINE_MS = 5000;
   // Wrap safe millisecond clock for the protocols (see ThreadFunc).
   uint32_t last_ticks_ = 0;
   uint32_t tick_ms_acc_ = 0;
@@ -189,7 +186,7 @@ class YFCoverUI : public InputDriver {
   YFCoverUIProtocolBase* protocol_impl_ = nullptr;  ///< active implementation (comms thread only)
 
   // Thread
-  THD_WORKING_AREA(wa_, 3072);
+  THD_WORKING_AREA(wa_, 2048);
   thread_t* thread_ = nullptr;
 
   static void ThreadHelper(void* instance);

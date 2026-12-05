@@ -56,7 +56,7 @@ static_assert(MaxModelKeys() <= YFCoverUIOEMProtocol::MAX_KEYS,
 
 constexpr uint32_t PANEL_TIMEOUT_MS = 3000;
 
-/// Cycle of the cyclic mainboard frames. TODO(RE): the original mainboard used ~75 ms.
+/// Cycle of the cyclic mainboard frames
 constexpr uint32_t CYCLE_MS = 100;
 
 // LED codes used in the LED frame, one byte per LED. The panel itself does the blinking: the high
@@ -218,10 +218,12 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
   SetLed(led_codes_, m.pos_s2, CodeFor(leds.s2));
   SetLed(led_codes_, m.pos_lifted, CodeFor(leds.lifted));
 
-  // 4 segment GPS quality bar (blinks as a whole without a fix)
+  // 4 segment GPS quality bar: proportional with an RTK fix, blinking as a whole without one
   for (uint8_t i = 0; i < YFCoverUIBar::SEGMENTS; i++) {
-    const uint8_t code = leds.gps_bar.blink ? LED_BLINK_FAST : ((i < leds.gps_bar.lit) ? LED_ON : LED_OFF);
-    SetBarSegment(led_codes_, m, i, code);
+    // Off/BlinkSlow/BlinkFast hit every segment, only a lit bar needs the per segment fill.
+    const LedMode segment =
+        (leds.gps_bar.mode != LedMode::On) ? leds.gps_bar.mode : ((i < leds.gps_bar.lit) ? LedMode::On : LedMode::Off);
+    SetBarSegment(led_codes_, m, i, CodeFor(segment));
   }
 
   if (leds.battery_bar_valid) {

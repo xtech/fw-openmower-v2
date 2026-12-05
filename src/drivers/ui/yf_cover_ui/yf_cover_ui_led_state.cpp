@@ -58,7 +58,7 @@ YFCoverUILedState BuildLedState(const YFCoverUIStatus& status) {
   constexpr uint8_t SUBSTATE_MASK = static_cast<uint8_t>(HighLevelStatus::SUBSTATE_MASK);
   const auto main_state = static_cast<HighLevelStatus>(status.high_level & STATE_MASK);
   const auto sub_state = static_cast<HighLevelStatus>((status.high_level >> SUBSTATE_SHIFT) & SUBSTATE_MASK);
-  const bool docked = (main_state == HighLevelStatus::IDLE);
+  const bool docked = (status.adapter_volts > ADAPTER_PRESENT_V);
   const bool battery_known = status.battery_pct >= 0.0f;
 
   // ---- Charging lamp: state of charge based (the current is only a fallback) ----
@@ -86,13 +86,15 @@ YFCoverUILedState BuildLedState(const YFCoverUIStatus& status) {
   leds.battery_bar_fill = battery_known ? status.battery_pct : 0.0f;
 
   // ---- GPS: quality bar and the Wire/WLAN lamp ----
-  // The bar stays dark while docked, so a mower in its garage does not blink all day.
   const float gps = status.gps_quality;
   if (docked) {
     leds.gps_bar = YFCoverUIBar{};  // dark
-  } else if (gps < GPS_BAD) {
-    leds.gps_bar.blink = true;  // no or poor fix
+  } else if (gps < 0.0f || status.gps_rtk == GpsRtkMode::RTK_NONE) {
+    leds.gps_bar.mode = LedMode::BlinkFast;  // no fix, or a plain 2D/3D fix
+  } else if (status.gps_rtk == GpsRtkMode::RTK_FLOAT) {
+    leds.gps_bar.mode = LedMode::BlinkSlow;
   } else {
+    leds.gps_bar.mode = LedMode::On;
     leds.gps_bar.lit = BarSegments(gps, YFCoverUIBar::SEGMENTS);
   }
 
