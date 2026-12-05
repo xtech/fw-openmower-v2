@@ -6,6 +6,7 @@
 
 #include <ulog.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <globals.hpp>
@@ -51,14 +52,7 @@ void PowerService::service_tick_() {
   SendChargeVoltage(adapter_volts_);
   SendChargeCurrent(charge_current_);
   SendChargerEnabled(true);
-  if (BatteryFullVoltage.valid && BatteryEmptyVoltage.valid) {
-    battery_percent_ =
-        (battery_volts_ - BatteryEmptyVoltage.value) / (BatteryFullVoltage.value - BatteryEmptyVoltage.value);
-  } else {
-    battery_percent_ = (battery_volts_ - robot->Power_GetDefaultBatteryEmptyVoltage()) /
-                       (robot->Power_GetDefaultBatteryFullVoltage() - robot->Power_GetDefaultBatteryEmptyVoltage());
-  }
-  SendBatteryPercentage(etl::max(0.0f, etl::min(1.0f, battery_percent_)));
+  SendBatteryPercentage(battery_percent_);
   SendChargerInputCurrent(adapter_current_);
 
   // ADC values
@@ -72,10 +66,47 @@ void PowerService::service_tick_() {
 void PowerService::driver_tick_() {
   update_charger_();
   read_adc_();
+  update_battery_percent_();
 
   if (charger_configured_ && power_management_callback_) {
     power_management_callback_();
   }
+}
+
+void PowerService::update_battery_percent_() {
+  xbot::service::Lock lk{&mtx_};
+  if (robot == nullptr) return;
+
+  // No measurement yet (battery_volts_ is NaN until the charger answered once): keep the last value
+  // instead of publishing a fake "empty". NaN-safe on purpose, `NaN <= 0` is false.
+  if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return;
+
+  // Full = the recharge threshold of the charger: a pack that falls below it is what the charger
+  // itself calls "not full any more" and starts a new cycle, so it is the honest 100 % for a voltage
+  // based state of charge. The charge-voltage set point can be a ceiling the pack never reaches
+  // (the charger terminates on current).
+  float full = (charger_configured_ && charger_ != nullptr) ? charger_->getChargeVoltageTarget()
+                                                            : std::numeric_limits<float>::quiet_NaN();
+  const float recharge_fraction = (charger_configured_ && charger_ != nullptr)
+                                      ? charger_->getReChargeFraction()
+                                      : std::numeric_limits<float>::quiet_NaN();
+  if (std::isfinite(full) && std::isfinite(recharge_fraction) && recharge_fraction > 0.5f) {
+    full *= recharge_fraction;
+  }
+  if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultChargeVoltage();
+  if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultBatteryFullVoltage();
+
+  // Empty = "0 %" of the pack; the high level may override it, else it is the robot's value.
+  const float empty =
+      BatteryEmptyVoltage.valid ? BatteryEmptyVoltage.value : robot->Power_GetDefaultBatteryEmptyVoltage();
+
+  // Nothing plausible to divide by: keep the last value instead of publishing nonsense.
+  if (!std::isfinite(full) || !std::isfinite(empty) || full <= empty) return;
+
+  // The bar and the "battery low" lamp only cover empty..full, so clamp there. Below empty is a real
+  // 0 %, not "unknown" - negative only means "not measured yet".
+  const float percent = (battery_volts_ - empty) / (full - empty);
+  battery_percent_ = etl::max(0.0f, etl::min(1.0f, percent));
 }
 
 void PowerService::read_adc_() {

@@ -109,6 +109,7 @@ class PowerService : public PowerServiceBase {
   void driver_tick_();
   void update_charger_();
   void read_adc_();
+  void update_battery_percent_();
 
   ServiceSchedule tick_schedule_{*this, 1'000'000,
                                  XBOT_FUNCTION_FOR_METHOD(PowerService, &PowerService::service_tick_, this)};
@@ -118,8 +119,8 @@ class PowerService : public PowerServiceBase {
   etl::atomic<bool> charger_configured_{false};
   float charge_current_ = 0;
   float adapter_volts_ = 0;
-  float battery_volts_ = 0;
-  float battery_percent_ = 0;
+  float battery_volts_ = std::numeric_limits<float>::quiet_NaN();    ///< NaN = not measured yet
+  float battery_percent_ = std::numeric_limits<float>::quiet_NaN();  ///< 0..1 state of charge, NaN = not measured yet
 
   // Most designs don't have these
   float adapter_volts_adc_ = std::numeric_limits<float>::quiet_NaN();
