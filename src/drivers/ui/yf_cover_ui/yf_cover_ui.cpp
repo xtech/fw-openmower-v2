@@ -326,19 +326,22 @@ void YFCoverUI::ThreadFunc() {
     const eventmask_t evt = chEvtWaitAnyTimeout(EVT_RX_DMA_WRAP | EVT_RX_CHAR_MATCH, TIME_MS2I(LOOP_PERIOD_MS));
 
     DrainRx(evt);
-    const uint32_t now_ms = UpdateMsClock();
-    UpdateRawDump(now_ms);
+    // One time base for everything below: the system tick counter. All intervals are compared with
+    // Elapsed(), which converts them to ticks - an absolute millisecond clock would wrap at the
+    // wrong boundary (see Elapsed()).
+    const uint32_t now_ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
+    UpdateRawDump(now_ticks);
 
     if (protocol_impl_ != nullptr) {
       // Let the protocol do its work (periodic frames, presence poll, timeouts).
-      protocol_impl_->Tick(BuildStatus(), now_ms);
+      protocol_impl_->Tick(BuildStatus(), now_ticks);
       UpdatePresence();
-      CheckDetectionDeadline(now_ms);
+      CheckDetectionDeadline(now_ticks);
     } else {
       selected_impl_ = nullptr;
     }
 
-    UpdateNoLinkReport(now_ms, probe_start);
+    UpdateNoLinkReport(now_ticks, probe_start);
   }
 }
 
@@ -362,34 +365,17 @@ void YFCoverUI::DrainRx(const eventmask_t evt) {
   }
 }
 
-uint32_t YFCoverUI::UpdateMsClock() {
-  // TIME_I2MS() of the absolute tick counter wraps after ~5 days, and not at the uint32_t
-  // millisecond boundary the protocols' difference arithmetic assumes. Accumulating the tick deltas
-  // (keeping the remainder) gives a clock that wraps at 2^32 ms as they expect.
-  constexpr uint32_t TICKS_PER_MS = CH_CFG_ST_FREQUENCY / 1000U;
-  const uint32_t ticks = static_cast<uint32_t>(chVTGetSystemTimeX());
-  const uint32_t tick_delta = ticks - last_ticks_;
-  last_ticks_ = ticks;
-  tick_ms_acc_ += tick_delta / TICKS_PER_MS;
-  tick_frac_ += tick_delta % TICKS_PER_MS;
-  if (tick_frac_ >= TICKS_PER_MS) {
-    tick_frac_ -= TICKS_PER_MS;
-    tick_ms_acc_++;
-  }
-  return tick_ms_acc_;
-}
-
-void YFCoverUI::UpdateRawDump(const uint32_t now_ms) {
+void YFCoverUI::UpdateRawDump(const uint32_t now_ticks) {
   // Outside the protocol branch on purpose: rawrx has to work while the family is still unknown.
   if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) {
-    if (debug_flush_ms_ == 0) debug_flush_ms_ = now_ms;
-    if (static_cast<uint32_t>(now_ms - debug_flush_ms_) >= DEBUG_FLUSH_MS) {
+    if (debug_flush_ticks_ == 0) debug_flush_ticks_ = now_ticks;
+    if (Elapsed(now_ticks, debug_flush_ticks_, DEBUG_FLUSH_MS)) {
       DebugFlush(true);
-      debug_flush_ms_ = now_ms;
+      debug_flush_ticks_ = now_ticks;
     }
   } else if (debug_len_ > 0) {
     debug_len_ = 0;  // switched off: drop the partial line
-    debug_flush_ms_ = 0;
+    debug_flush_ticks_ = 0;
   }
 }
 
@@ -420,17 +406,17 @@ void YFCoverUI::UpdatePresence() {
   RestartDetection();
 }
 
-void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ms) {
+void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ticks) {
   // A family that never completes its handshake gets a deadline: without it one frame from a panel
   // that then lost power would pin the detection to that family forever.
   if (protocol_impl_ == nullptr) return;
   if (protocol_impl_ != selected_impl_) {
     selected_impl_ = protocol_impl_;
-    selected_ms_ = now_ms;
+    selected_ticks_ = now_ticks;
     return;
   }
   if (protocol_impl_->IsOpen()) return;
-  if (static_cast<uint32_t>(now_ms - selected_ms_) < SELECT_DEADLINE_MS) return;
+  if (!Elapsed(now_ticks, selected_ticks_, SELECT_DEADLINE_MS)) return;
 
   ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
             (unsigned)SELECT_DEADLINE_MS);
@@ -438,16 +424,16 @@ void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ms) {
   RestartDetection();
 }
 
-void YFCoverUI::UpdateNoLinkReport(const uint32_t now_ms, const systime_t probe_start) {
+void YFCoverUI::UpdateNoLinkReport(const uint32_t now_ticks, const systime_t probe_start) {
   // Only reported while bytes actually arrive, so a machine without any panel (or with the panel
   // unplugged) stays silent instead of logging "0 bytes received" forever. The first report comes
   // after a full interval, so a panel that is simply still handshaking does not trigger it.
   if (!rx_activity_ || ui_available_.load()) return;
   if (chVTTimeElapsedSinceX(probe_start) < TIME_MS2I(UNIDENTIFIED_LOG_MS)) return;
-  if (last_no_link_log_ms_ != 0 && static_cast<uint32_t>(now_ms - last_no_link_log_ms_) < UNIDENTIFIED_LOG_MS) return;
+  if (last_no_link_log_ticks_ != 0 && !Elapsed(now_ticks, last_no_link_log_ticks_, UNIDENTIFIED_LOG_MS)) return;
 
   rx_activity_ = false;
-  last_no_link_log_ms_ = now_ms;
+  last_no_link_log_ticks_ = now_ticks;
   if (protocol_impl_ == nullptr) {
     ULOG_WARNING("YFCoverUI: no panel link (%lu bytes received, family not recognised)",
                  (unsigned long)rx_bytes_total_);

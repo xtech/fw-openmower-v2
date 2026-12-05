@@ -34,6 +34,7 @@
 #ifndef YF_COVER_UI_PROTOCOL_HPP
 #define YF_COVER_UI_PROTOCOL_HPP
 
+#include <ch.h>
 #include <etl/atomic.h>
 #include <etl/delegate.h>
 
@@ -58,6 +59,20 @@ enum class YFCoverUIProtocol : uint8_t {
   OM = 0,   ///< OpenMower COBS based protocol (modded panels with OM firmware)
   OEM = 1,  ///< YardForce OEM protocol (stock panels)
 };
+
+/**
+ * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ticks".
+ *
+ * Both times are system ticks (chVTGetSystemTimeX()), so the unsigned difference wraps exactly like
+ * chTimeDiffX() does - an absolute millisecond clock would not, because TIME_I2MS() of the tick
+ * counter wraps at 2^32 / CH_CFG_ST_FREQUENCY ms instead of at 2^32.
+ *
+ * Free function because the driver's own bookkeeping (detection deadline, log rate limits) needs it
+ * just as the protocol implementations do.
+ */
+inline bool Elapsed(const uint32_t now_ticks, const uint32_t since_ticks, const uint32_t interval_ms) {
+  return (now_ticks - since_ticks) >= TIME_MS2I(interval_ms);
+}
 
 /**
  * @brief One CoverUI protocol implementation.
@@ -113,9 +128,10 @@ class YFCoverUIProtocolBase {
   /**
    * @brief Cyclic work of the protocol: periodic frames, presence polling, timeouts.
    * @param status  Current mower state snapshot.
-   * @param now_ms  Millisecond clock (wrapping is handled by the difference arithmetic).
+   * @param now     System tick counter (chVTGetSystemTimeX()); wrapping is handled by the unsigned
+   *                difference arithmetic of Elapsed().
    */
-  virtual void Tick(const YFCoverUIStatus& status, uint32_t now_ms) = 0;
+  virtual void Tick(const YFCoverUIStatus& status, uint32_t now) = 0;
 
   /** @return true while the panel answers (protocol handshake or presence check is fine). */
   bool IsOpen() const {
@@ -184,13 +200,6 @@ class YFCoverUIProtocolBase {
   /** @return true while the driver is looking for the panel family (see SetProbing()). */
   [[nodiscard]] bool IsProbing() const {
     return probing_;
-  }
-
-  /**
-   * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ms".
-   */
-  static bool ElapsedMs(const uint32_t now_ms, const uint32_t since_ms, const uint32_t interval_ms) {
-    return static_cast<uint32_t>(now_ms - since_ms) >= interval_ms;
   }
 
   /** @return true if any of the given Debug bits is selected (see SetDebugMask()). */

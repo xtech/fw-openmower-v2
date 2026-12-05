@@ -143,19 +143,19 @@ void YFCoverUIOEMProtocol::Reset() {
   model_reported_ = false;
   for (bool& pressed : last_buttons_) pressed = false;
   cycle_started_ = false;
-  last_cycle_ms_ = 0;
+  last_cycle_ticks_ = 0;
   cycle_count_ = 0;
   led_logged_ = false;
   last_unknown_log_ticks_ = 0;
 }
 
-void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) {
+void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now) {
   if (frame_pending_) {
     frame_pending_ = false;
-    last_frame_ms_ = now_ms;
+    last_frame_ticks_ = now;
   }
 
-  if (open_ && ElapsedMs(now_ms, last_frame_ms_, PANEL_TIMEOUT_MS)) {
+  if (open_ && Elapsed(now, last_frame_ticks_, PANEL_TIMEOUT_MS)) {
     open_ = false;
     ULOG_INFO("YFCoverUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
   }
@@ -176,10 +176,10 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now_ms) 
 
   if (!cycle_started_) {
     cycle_started_ = true;
-    last_cycle_ms_ = now_ms - CYCLE_MS;  // send the first cycle right away
+    last_cycle_ticks_ = now - TIME_MS2I(CYCLE_MS);  // send the first cycle right away
   }
-  if (!ElapsedMs(now_ms, last_cycle_ms_, CYCLE_MS)) return;
-  last_cycle_ms_ = now_ms;
+  if (!Elapsed(now, last_cycle_ticks_, CYCLE_MS)) return;
+  last_cycle_ticks_ = now;
 
   BuildLedCodes(status);
   SendLedFrame(led_codes_);

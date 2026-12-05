@@ -117,7 +117,7 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
 
   void Reset() override;
   void OnRx(const uint8_t* data, size_t len) override;
-  void Tick(const YFCoverUIStatus& status, uint32_t now_ms) override;
+  void Tick(const YFCoverUIStatus& status, uint32_t now) override;
 
  private:
   /** @brief Handle one complete, checksum-verified frame. */
@@ -153,9 +153,9 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   const OEMPanelModel* model_ = nullptr;    ///< panel model, set from the version frame
   bool model_reported_ = false;             ///< the model was logged / "unknown" was logged
   bool frame_pending_ = false;              ///< a frame arrived since the last Tick()
-  uint32_t last_frame_ms_ = 0;              ///< when the last frame arrived (panel watchdog)
+  uint32_t last_frame_ticks_ = 0;           ///< when the last frame arrived (panel watchdog)
   bool cycle_started_ = false;              ///< cyclic mainboard frames started
-  uint32_t last_cycle_ms_ = 0;
+  uint32_t last_cycle_ticks_ = 0;
   uint16_t cycle_count_ = 0;
   uint8_t last_led_codes_[MAX_LEDS]{};   ///< last logged LED codes, to log changed frames only
   bool led_logged_ = false;              ///< last_led_codes_ holds a valid frame

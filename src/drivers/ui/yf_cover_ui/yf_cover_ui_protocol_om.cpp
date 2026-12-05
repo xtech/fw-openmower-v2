@@ -43,18 +43,18 @@ void YFCoverUIOMProtocol::Reset() {
   info_[0] = '\0';
 }
 
-void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now_ms) {
+void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now) {
   if (!started_) {
     // Prime the timers: poll the panel right away, the first UI update follows after 500 ms.
     started_ = true;
-    last_version_poll_ms_ = now_ms - VERSION_POLL_MS;
-    last_ui_update_ms_ = now_ms - 500;
+    last_version_poll_ticks_ = now - TIME_MS2I(VERSION_POLL_MS);
+    last_ui_update_ticks_ = now - TIME_MS2I(500);
   }
 
   // --- Version timeout: no reply to the last poll means the panel stopped talking ---
   // HandleVersion() clears version_pending_ as soon as a reply arrives, so this only fires when
   // the panel genuinely failed to answer.
-  if (version_pending_ && ElapsedMs(now_ms, version_request_ms_, VERSION_TIMEOUT_MS)) {
+  if (version_pending_ && Elapsed(now, version_request_ticks_, VERSION_TIMEOUT_MS)) {
     version_pending_ = false;
     if (open_) {
       open_ = false;
@@ -64,10 +64,10 @@ void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now
   }
 
   // --- Periodic presence poll ---
-  if (ElapsedMs(now_ms, last_version_poll_ms_, VERSION_POLL_MS)) {
+  if (Elapsed(now, last_version_poll_ticks_, VERSION_POLL_MS)) {
     SendVersionRequest();
-    last_version_poll_ms_ = now_ms;
-    version_request_ms_ = now_ms;
+    last_version_poll_ticks_ = now;
+    version_request_ticks_ = now;
     version_pending_ = true;
   }
 
@@ -85,14 +85,14 @@ void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now
   if (subscription_dirty_) {
     subscription_dirty_ = false;
     SendSubscribed(status, emergency_bitmask);
-    last_ui_update_ms_ = now_ms;
+    last_ui_update_ticks_ = now;
     return;
   }
 
   // --- Periodic UI update (every topic the panel subscribed to) ---
-  if (ElapsedMs(now_ms, last_ui_update_ms_, ui_interval_)) {
+  if (Elapsed(now, last_ui_update_ticks_, ui_interval_)) {
     SendSubscribed(status, emergency_bitmask);
-    last_ui_update_ms_ = now_ms;
+    last_ui_update_ticks_ = now;
   }
 }
 

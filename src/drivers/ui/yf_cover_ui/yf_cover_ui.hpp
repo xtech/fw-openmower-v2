@@ -149,12 +149,8 @@ class YFCoverUI : public InputDriver {
   static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Interval of the "no panel link" log
   /// A detected family has to complete its handshake within this, else detection starts over.
   static constexpr uint32_t SELECT_DEADLINE_MS = 5000;
-  // Wrap safe millisecond clock for the protocols (see ThreadFunc).
-  uint32_t last_ticks_ = 0;
-  uint32_t tick_ms_acc_ = 0;
-  uint32_t tick_frac_ = 0;
   YFCoverUIProtocolBase* selected_impl_ = nullptr;  ///< family detected, handshake deadline running
-  uint32_t selected_ms_ = 0;                        ///< when it was detected
+  uint32_t selected_ticks_ = 0;                     ///< when it was detected
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
   // thread. It has to hold everything that arrives while the thread is busy: the OM messages are at
@@ -165,10 +161,10 @@ class YFCoverUI : public InputDriver {
   static constexpr size_t RX_MAX_PKT_CODED = RX_MAX_PKT_DECODED + (RX_MAX_PKT_DECODED / 254) + 1;  // COBS worst case
   static constexpr size_t DMA_RX_BUFFER_SIZE = 4 * (OEM_LONGEST_FRAME + 1);  // covers both families
   volatile uint8_t dma_rx_buffer_[DMA_RX_BUFFER_SIZE]{};
-  size_t rx_seen_len_ = 0;            ///< how many bytes of dma_rx_buffer_ the thread has already consumed
-  uint32_t rx_bytes_total_ = 0;       ///< received byte counter, for the "no panel recognised" log
-  bool rx_activity_ = false;          ///< something arrived since the last "no panel link" log
-  uint32_t last_no_link_log_ms_ = 0;  ///< when that message was logged last (0 = never)
+  size_t rx_seen_len_ = 0;               ///< how many bytes of dma_rx_buffer_ the thread has already consumed
+  uint32_t rx_bytes_total_ = 0;          ///< received byte counter, for the "no panel recognised" log
+  bool rx_activity_ = false;             ///< something arrived since the last "no panel link" log
+  uint32_t last_no_link_log_ticks_ = 0;  ///< when that message was logged last (0 = never)
 
   // ---- Diagnostics ----
   // Debug output is selected per frame type through the "debug" input config entry (see Debug in
@@ -178,7 +174,7 @@ class YFCoverUI : public InputDriver {
   static constexpr uint32_t DEBUG_FLUSH_MS = 1000;
   uint8_t debug_buf_[DEBUG_LINE_BYTES]{};
   size_t debug_len_ = 0;
-  uint32_t debug_flush_ms_ = 0;  ///< 0 = dump not active
+  uint32_t debug_flush_ticks_ = 0;  ///< 0 = dump not active
 
   // Protocol implementations, statically instantiated (no heap) and wired up in Start().
   YFCoverUIOMProtocol om_protocol_{};
@@ -195,16 +191,14 @@ class YFCoverUI : public InputDriver {
   // ---- Comms loop, one step per iteration (see ThreadFunc) ----
   /** @brief Read the DMA ring and hand the new bytes to the active protocol (or the detection). */
   void DrainRx(eventmask_t evt);
-  /** @return the current time on a wrap safe millisecond clock (see the .cpp). */
-  uint32_t UpdateMsClock();
   /** @brief Flush the pending raw RX hex dump line once per second. */
-  void UpdateRawDump(uint32_t now_ms);
+  void UpdateRawDump(uint32_t now_ticks);
   /** @brief Log link changes and restart the detection when the panel is gone. */
   void UpdatePresence();
   /** @brief Drop a detected family that never completes its handshake. */
-  void CheckDetectionDeadline(uint32_t now_ms);
+  void CheckDetectionDeadline(uint32_t now_ticks);
   /** @brief Report "something is talking but no link" (rate limited). */
-  void UpdateNoLinkReport(uint32_t now_ms, systime_t probe_start);
+  void UpdateNoLinkReport(uint32_t now_ticks, systime_t probe_start);
 
   /** @brief Make @p impl the active protocol implementation after a successful detection. */
   void ActivateProtocol(YFCoverUIProtocolBase* impl);

@@ -287,7 +287,7 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
 
   void Reset() override;
   void OnRx(const uint8_t* data, size_t len) override;
-  void Tick(const YFCoverUIStatus& status, uint32_t now_ms) override;
+  void Tick(const YFCoverUIStatus& status, uint32_t now) override;
 
  private:
   // ---- Protocol RX ----
@@ -329,9 +329,9 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   bool subscription_dirty_ = false;             ///< Panel (re)subscribed, answer in Tick()
   bool version_pending_ = false;                ///< Awaiting a Get_Version reply
   bool started_ = false;                        ///< First tick done (timers primed)
-  uint32_t last_version_poll_ms_ = 0;
-  uint32_t version_request_ms_ = 0;
-  uint32_t last_ui_update_ms_ = 0;
+  uint32_t last_version_poll_ticks_ = 0;
+  uint32_t version_request_ticks_ = 0;
+  uint32_t last_ui_update_ticks_ = 0;
 };
 
 }  // namespace xbot::driver::ui
