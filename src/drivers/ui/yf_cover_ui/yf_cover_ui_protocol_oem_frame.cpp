@@ -52,6 +52,14 @@ bool OEMFrameParser::ParseBuffered(void* ctx, FrameFn on_frame, ErrorFn on_error
     }
     if (len_ < 3) return false;  // wait for the length byte
 
+    // A frame always carries the 2 byte id, so a length byte below 2 is noise - treating it as a
+    // short frame would let HandleFrame() count a frame without an id as a sign of life.
+    if (buf_[2] < 2) {
+      if (on_error != nullptr) on_error(ctx, OEMFrameError::BadLength);
+      DropFirstByte();
+      continue;
+    }
+
     const size_t frame_len = static_cast<size_t>(buf_[2]) + OEM_FRAME_OVERHEAD;
     if (frame_len > sizeof(buf_)) {
       if (on_error != nullptr) on_error(ctx, OEMFrameError::BadLength);

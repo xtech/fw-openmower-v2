@@ -319,6 +319,7 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   static constexpr size_t TX_BUF_SIZE = 48;               ///< Largest sent msg is ll_status (38)
   uint8_t rx_buf_[RX_BUF_SIZE]{};
   size_t rx_len_ = 0;
+  bool rx_discard_ = false;  ///< overlength record: ignore its bytes until the next delimiter
   uint8_t decode_buf_[DECODE_BUF_SIZE]{};
   uint8_t tx_buf_[TX_BUF_SIZE]{};
 

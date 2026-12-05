@@ -231,6 +231,7 @@ void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ticks) {
   ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
             (unsigned)SELECT_DEADLINE_MS);
   selected_impl_ = nullptr;
+  ReleaseButtonInputs();
   RestartDetection();
 }
 

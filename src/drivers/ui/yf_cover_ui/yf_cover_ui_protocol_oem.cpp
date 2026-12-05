@@ -115,7 +115,9 @@ void YFCoverUIOEMProtocol::Reset() {
   handshake_.Reset();
   open_ = false;
   info_[0] = '\0';
-  // The model stays: it is only ever replaced by a version frame of the panel in use.
+  // Forget the model as well: after a link loss the panel may have been swapped, and the key frames of
+  // the known models identify it again (see IsKeyFrame) - no version frame required.
+  model_ = nullptr;
   model_reported_ = false;
   for (bool& pressed : last_buttons_) pressed = false;
   cycle_started_ = false;

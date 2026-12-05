@@ -33,6 +33,7 @@ namespace xbot::driver::ui {
 
 void YFCoverUIOMProtocol::Reset() {
   rx_len_ = 0;
+  rx_discard_ = false;
   topic_bitmask_ = Topic::Leds;
   ui_interval_ = DEFAULT_INTERVAL_MS;
   last_emergency_bitmask_ = 0;
@@ -104,7 +105,8 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
   for (size_t i = 0; i < len; ++i) {
     const uint8_t b = data[i];
     if (b == 0x00) {
-      // End of COBS packet — decode and dispatch if we have data
+      // End of COBS packet — a delimiter always ends the record, discarded or not
+      rx_discard_ = false;
       if (rx_len_ > 0) {
         const cobs_decode_result res = cobs_decode(decode_buf_, sizeof(decode_buf_), rx_buf_, rx_len_);
         if (res.status == COBS_DECODE_OK) {
@@ -116,13 +118,15 @@ void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
         }
         rx_len_ = 0;
       }
-    } else {
+    } else if (!rx_discard_) {
       if (rx_len_ < RX_BUF_SIZE) {
         rx_buf_[rx_len_++] = b;
       } else {
-        // Buffer overflow — discard accumulated data and start over
-        if (!IsProbing()) ULOG_WARNING("YFCoverUI OM: RX buffer overflow, discarding");
+        // Overlength record: drop what we have and ignore the rest of it. Its suffix is no new
+        // record - decoding that would only produce a CRC error (or, worse, a bogus message).
+        if (!IsProbing()) ULOG_WARNING("YFCoverUI OM: RX buffer overflow, discarding record");
         rx_len_ = 0;
+        rx_discard_ = true;
       }
     }
   }
@@ -290,7 +294,8 @@ void YFCoverUIOMProtocol::SendStatus(const YFCoverUIStatus& status, const uint8_
   // LLStatusBit::SoundBusy stays clear: the sound service has no "is playing" query and the
   // panel does not evaluate the bit.
 
-  // Same "docked and actually charging" criterion as the charging LED (see BuildLedMessage())
+  // The panel's "charging" bit is stricter than the charging LED: it means "current is flowing",
+  // not "an adapter is present" (the LED also shows the state of charge, see BuildLedMessage()).
   if (status.adapter_volts > 20.0f && status.charge_current > 0.05f) {
     msg.status_bitmask |= LLStatusBit::Charging;
   }
