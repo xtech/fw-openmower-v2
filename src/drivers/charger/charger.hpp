@@ -85,6 +85,14 @@ class ChargerDriver {
     return std::numeric_limits<float>::quiet_NaN();
   }
 
+  /**
+   * @brief Recharge threshold as a fraction of the charge-voltage set point (0.93 ... 0.98).
+   * @return the fraction, NaN if the driver cannot report it.
+   */
+  virtual float getReChargeFraction() const {
+    return std::numeric_limits<float>::quiet_NaN();
+  }
+
   void setI2C(I2CDriver* i2c) {
     i2c_driver_ = i2c;
   }

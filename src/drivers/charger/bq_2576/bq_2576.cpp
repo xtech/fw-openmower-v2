@@ -12,6 +12,13 @@
 #include "ch.h"
 #include "hal.h"
 
+namespace {
+
+// VRECHG[1:0] of REG_Charger_Control, as a fraction of the VFB regulation voltage (BQ2576 datasheet).
+constexpr float RECHARGE_FRACTIONS[] = {0.930f, 0.943f, 0.952f, 0.976f};
+
+}  // namespace
+
 bool BQ2576::init() {
   uint8_t result = 0;
 
@@ -57,6 +64,16 @@ bool BQ2576::init() {
   success &= writeRegister8(REG_ADC_Control, 0b10000000);
   if (!success) {
     ULOG_ERROR("Charger: Error writing ADC_Control");
+  }
+
+  // Read back the two voltage limits this driver keeps cached: the board may strap them by pin
+  // instead of programming them over I2C (our YardForce carrier does), so they are only known after
+  // the chip has reset to its defaults - and they are configuration, no need to poll them.
+  if (!readChargeVoltageTarget(charge_voltage_)) {
+    ULOG_ERROR("Charger: Error reading Charge_Voltage_Limit");
+  }
+  if (!readReChargeFraction(recharge_fraction_)) {
+    ULOG_ERROR("Charger: Error reading recharge threshold");
   }
 
   resetWatchdog();
@@ -196,6 +213,7 @@ bool BQ2576::resetWatchdog() {
 
 bool BQ2576::setReChargeVoltage(ReChargeVoltage recharge_voltage) {
   charger_control_reg_ = (charger_control_reg_ & 0b00111111) | ((static_cast<uint8_t>(recharge_voltage) & 0x03) << 6);
+  recharge_fraction_ = RECHARGE_FRACTIONS[static_cast<uint8_t>(recharge_voltage) & 0x03];
   return writeRegister8(REG_Charger_Control, charger_control_reg_);
 }
 
@@ -314,4 +332,23 @@ CHARGER_STATUS BQ2576::getChargerStatus() {
     }
   }
   return status;
+}
+
+bool BQ2576::readChargeVoltageTarget(float& result) {
+  uint16_t reg_val = 0;
+  if (!readRegister(REG_Charge_Voltage_Limit, reg_val)) return false;
+
+  // Same encoding setChargingVoltage() writes: 5 bits, FB voltage from 1504 mV in 2 mV steps.
+  const float vfb_mv = 1504.0f + 2.0f * static_cast<float>(reg_val & 0b11111);
+  result = vfb_mv / (1000.0f * vfb_ratio_);
+  return true;
+}
+
+bool BQ2576::readReChargeFraction(float& fraction) {
+  uint8_t reg = 0;
+  if (!readRegister(REG_Charger_Control, reg)) return false;
+
+  // VRECHG[1:0] = bits 7:6, the same encoding setReChargeVoltage() writes.
+  fraction = RECHARGE_FRACTIONS[(reg >> 6) & 0x03];
+  return true;
 }
