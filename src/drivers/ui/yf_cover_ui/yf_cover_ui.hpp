@@ -146,7 +146,10 @@ class YFCoverUI : public InputDriver {
   etl::atomic<bool> rain_detected_{false};
   // Comms loop period. The protocols do their timing on top of this; a faster loop stays a one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
-  static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;  ///< Interval of the "no panel link" log
+  // Events signaled from the UART ISRs to the comms thread (see Start() and yf_cover_ui_link.cpp).
+  static constexpr eventmask_t EVT_RX_DMA_WRAP = (1U << 0);    ///< DMA receive buffer full / wrapped
+  static constexpr eventmask_t EVT_RX_CHAR_MATCH = (1U << 1);  ///< 0x00 COBS delimiter received
+  static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;       ///< Interval of the "no panel link" log
   /// A detected family has to complete its handshake within this, else detection starts over.
   static constexpr uint32_t SELECT_DEADLINE_MS = 5000;
   YFCoverUIProtocolBase* selected_impl_ = nullptr;  ///< family detected, handshake deadline running

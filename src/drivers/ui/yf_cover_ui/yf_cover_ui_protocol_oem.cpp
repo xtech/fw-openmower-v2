@@ -67,30 +67,6 @@ constexpr uint8_t LED_ON = 0x10;
 constexpr uint8_t LED_BLINK_SLOW = 0x20;  // 500 ms
 constexpr uint8_t LED_BLINK_FAST = 0x21;  // 250 ms
 
-/**
- * @brief Fill a bar of LEDs, one segment per step.
- *
- * @param codes    LED codes of the frame.
- * @param first    Position of segment 1 (lowest value), the bar grows towards @p last.
- * @param last     Position of the last segment.
- * @param segments Number of segments in the bar.
- * @param value    0.0-1.0 fraction of the bar that is lit.
- */
-void FillBar(uint8_t* codes, uint8_t first, uint8_t last, uint8_t segments, float value) {
-  const int step = (first > last) ? -1 : 1;
-  const uint8_t on = BarSegments(value, segments);
-  for (uint8_t i = 0; i < segments; i++) {
-    codes[first + step * i] = (i < on) ? LED_ON : LED_OFF;
-  }
-}
-
-/// @brief Fill a bar of the panel model; a bar the model does not have is skipped.
-void FillPanelBar(uint8_t* codes, const uint8_t first, const uint8_t last, const float value) {
-  if (first == OEMPanelModel::NO_POS || last == OEMPanelModel::NO_POS) return;
-  const uint8_t segments = static_cast<uint8_t>((first > last) ? (first - last + 1) : (last - first + 1));
-  FillBar(codes, first, last, segments, value);
-}
-
 /// @brief Set one LED code; positions the panel model does not have are ignored.
 void SetLed(uint8_t* codes, const uint8_t pos, const uint8_t code) {
   if (pos == OEMPanelModel::NO_POS) return;
@@ -227,7 +203,18 @@ void YFCoverUIOEMProtocol::BuildLedCodes(const YFCoverUIStatus& status) {
   }
 
   if (leds.battery_bar_valid) {
-    FillPanelBar(led_codes_, m.battery_bar_first, m.battery_bar_last, leds.battery_bar_fill);
+    // Battery bar, one segment per step. Models without a bar have NO_POS, and the bar may grow
+    // "downwards" (first > last), so the step direction comes from the descriptor.
+    const uint8_t first = m.battery_bar_first;
+    const uint8_t last = m.battery_bar_last;
+    if (first != OEMPanelModel::NO_POS && last != OEMPanelModel::NO_POS) {
+      const uint8_t segments = static_cast<uint8_t>((first > last) ? (first - last + 1) : (last - first + 1));
+      const int step = (first > last) ? -1 : 1;
+      const uint8_t lit = BarSegments(leds.battery_bar_fill, segments);
+      for (uint8_t i = 0; i < segments; i++) {
+        led_codes_[first + step * i] = (i < lit) ? LED_ON : LED_OFF;
+      }
+    }
   }
 }
 
