@@ -135,7 +135,7 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now) {
 
   if (open_ && Elapsed(now, last_frame_ticks_, PANEL_TIMEOUT_MS)) {
     open_ = false;
-    ULOG_INFO("YFCoverUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
+    ULOG_WARNING("YFCoverUI OEM: panel silent for %u ms, marking it unavailable", (unsigned)PANEL_TIMEOUT_MS);
   }
 
   // The mainboard only talks to a panel that finished its handshake, and only if its model is

@@ -78,7 +78,7 @@ void YFCoverUI::UpdatePresence() {
     return;
   }
 
-  ULOG_INFO("YFCoverUI: panel timeout, marking unavailable");
+  ULOG_WARNING("YFCoverUI: panel timeout, marking unavailable");
   emergency_state_.store(0);
   UpdateEmergencyInputs();
   ReleaseButtonInputs();
