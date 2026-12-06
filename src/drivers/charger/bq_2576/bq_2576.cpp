@@ -318,6 +318,18 @@ CHARGER_STATUS BQ2576::getChargerStatus() {
     default: return CHARGER_STATUS::COMMS_ERROR;
   }
 
+  // A charge cycle also "terminates" when the input disappears: the criterion is "battery above the
+  // recharge threshold AND current below the termination current" (datasheet 8.3.4.4), and pulling
+  // the dock drops the current to zero while the pack is still above it - so CHARGE_STAT latches
+  // DONE although the pack is not full. PG_STAT (status2 bit 7, "input power good") comes from the
+  // same register read as CHARGE_STAT: Without power good, that DONE is the end of the input,
+  // not the end of the charge. Every consumer (sound, panel, high level) reads DONE as "fully charged",
+  // so report it as "not charging".
+  const bool power_good = (status2 & 0b10000000) != 0;
+  if (status == CHARGER_STATUS::DONE && !power_good) {
+    status = CHARGER_STATUS::NOT_CHARGING;
+  }
+
   // Without a pack the charger flaps between an active phase and DONE (bulk capacitors
   // only). Report that as one clean status instead of letting every consumer see the
   // edges. A failed ADC read only skips this sample, the phase itself stays valid.
