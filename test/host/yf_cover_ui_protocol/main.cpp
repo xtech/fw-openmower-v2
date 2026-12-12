@@ -179,7 +179,24 @@ static void testQuietDiscovery() {
   assert(std::count(active.uart.sent.begin(), active.uart.sent.end(), request) == 0);
 }
 
+static void testCancelOnTimeout() {
+  for (bool inverted : {false, true}) {
+    Panel panel;
+    panel.bind(0x80 | 4);
+    panel.input.invert = inverted;
+    input_service.DebounceTime.value = 0;
+    panel.step(1, s1(true));
+    if (inverted) panel.step(100, s1(false));
+    assert(panel.input.IsActive());
+    panel.delay(3000);
+    assert(!panel.input.IsActive());
+    assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE}));
+    input_service.DebounceTime.value = 10;
+  }
+}
+
 int main() {
+  testCancelOnTimeout();
   testQuietDiscovery();
   testPressTiming();
   testPanelHandshake();

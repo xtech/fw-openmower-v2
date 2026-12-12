@@ -14,7 +14,7 @@ bool Input::Update(bool new_active, uint32_t predate) {
     const uint32_t now = xbot::service::system::getTimeMicros() - predate;
     if (new_active) {
       active_since = now;
-      input_service.OnInputChanged(*this, true, 0);
+      input_service.OnInputChanged(*this, true);
     } else {
       const uint32_t duration = ActiveDuration(now);
       if (emergency_reason != 0 && duration >= emergency_delay_ms * 1'000) {
@@ -26,6 +26,12 @@ bool Input::Update(bool new_active, uint32_t predate) {
     return true;
   }
   return false;
+}
+
+void Input::Cancel() {
+  if (!active.exchange(false)) return;
+  input_service.OnInputChanged(*this, false);
+  chEvtBroadcastFlags(&mower_events, MowerEvents::INPUTS_CHANGED);
 }
 
 bool Input::GetAndClearPendingEmergency() {

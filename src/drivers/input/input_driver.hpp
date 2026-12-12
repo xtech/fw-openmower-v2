@@ -58,6 +58,8 @@ struct Input {
   }
 
   bool Update(bool new_active, uint32_t predate = 0);
+  /// Drop a logical level when its source disappears. No release gesture or change to pending emergencies.
+  void Cancel();
   bool GetAndClearPendingEmergency();
 
   uint32_t ActiveDuration(const uint32_t now) const {

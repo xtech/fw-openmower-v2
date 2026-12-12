@@ -3,6 +3,7 @@
 
 #include <etl/array.h>
 #include <etl/flat_map.h>
+#include <etl/optional.h>
 #include <etl/string.h>
 #include <etl/utility.h>
 #include <lwjson/lwjson.h>
@@ -35,7 +36,8 @@ class InputService : public InputServiceBase {
 
   static constexpr uint8_t MAX_REDUNDANCY_GROUPS = 4;
 
-  void OnInputChanged(Input& input, const bool active, const uint32_t duration);
+  /// Only a measured release has a duration. Cancellation reports INACTIVE without a gesture.
+  void OnInputChanged(Input& input, bool active, etl::optional<uint32_t> duration = etl::nullopt);
 
   etl::pair<uint16_t, uint32_t> GetEmergencyReasons(uint32_t now);
 

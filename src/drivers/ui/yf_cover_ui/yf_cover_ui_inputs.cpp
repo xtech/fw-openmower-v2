@@ -204,16 +204,8 @@ void YFCoverUI::UpdateEmergencyInputs() {
 }
 
 void YFCoverUI::ReleaseButtonInputs() {
-  // Release without a press/release pair of its own: Update(false) reports the release edge, the
-  // input service sees a press that simply ends here. The release is back-dated to "now" so a held
-  // key cannot turn into a SHORT/LONG gesture - the input service derives those from the press
-  // duration, and LONG runs a configured action (e.g. start mowing), which a lost link must not do.
-  // A key still held on the panel after the reconnect is reported again by the next key frame.
-  const uint32_t now = xbot::service::system::getTimeMicros();
   for (Input& input : Inputs()) {
-    if (!YFCoverUIChannelIsButton(input.yf_cover_ui.channel)) continue;
-    if (!input.IsActive()) continue;
-    input.Update(false, input.ActiveDuration(now));
+    if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel)) input.Cancel();
   }
 }
 

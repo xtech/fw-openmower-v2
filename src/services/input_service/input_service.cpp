@@ -232,7 +232,7 @@ bool InputService::SendInputEventHelper(Input& input, InputEventType type) {
   return SendInputEvent(payload, 2);
 }
 
-void InputService::OnInputChanged(Input& input, const bool active, const uint32_t duration) {
+void InputService::OnInputChanged(Input& input, const bool active, const etl::optional<uint32_t> duration) {
   if (input.idx == Input::VIRTUAL) return;
 
   if ((input.emergency_reason & EmergencyReason::LIFT) != 0) {
@@ -270,9 +270,9 @@ void InputService::OnInputChanged(Input& input, const bool active, const uint32_
     SendInputEventHelper(input, InputEventType::ACTIVE);
   } else {
     SendInputEventHelper(input, InputEventType::INACTIVE);
-    if (duration >= LongPressTime.value * 1000) {
+    if (duration && *duration >= LongPressTime.value * 1000) {
       SendInputEventHelper(input, InputEventType::LONG);
-    } else if (duration >= DebounceTime.value * 1000) {
+    } else if (duration && *duration >= DebounceTime.value * 1000) {
       // Note that debouncing works only one-way here.
       // If the input becomes inactive for just a nanosecond, it will interrupt the long press.
       SendInputEventHelper(input, InputEventType::SHORT);
