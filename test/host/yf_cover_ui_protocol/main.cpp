@@ -376,6 +376,7 @@ static void testGpsQuality() {
       assert(gpsBar() == half);
 
       ticks += TIME_MS2I(3000);
+      const auto fix_ticks = ticks;
       receive(pos);
       receive(fix);
       assert(gpsBar() == unknown);
@@ -384,6 +385,12 @@ static void testGpsQuality() {
       ticks += TIME_MS2I(3000);
       receive(accuracy);
       assert(gpsBar() == unknown);
+      ticks = fix_ticks;  // After wrap, fresh GST and GGA still need a new GSA.
+      receive(accuracy);
+      receive(pos);
+      assert(gpsBar() == unknown);
+      receive(fix);
+      assert(gpsBar() == half);
     } else {
       auto nav = [&](bool valid) {
         UbxNavPvt pvt{};
@@ -408,8 +415,13 @@ static void testGpsQuality() {
       nav(false);
       assert(gpsBar() == unknown);
       nav(true);
+      const auto solution_ticks = ticks;
       ticks += TIME_MS2I(3000);
       assert(gpsBar() == unknown);
+      ticks = solution_ticks;  // The 32-bit clock reaches the same tick after a full wrap.
+      assert(gpsBar() == unknown);
+      nav(true);
+      assert(gpsBar() == half);
     }
     gps_service.driver = nullptr;
   }

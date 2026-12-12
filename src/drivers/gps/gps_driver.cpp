@@ -11,9 +11,19 @@
 
 namespace xbot::driver::gps {
 
+void GpsDriver::ExpireStaleQuality(systime_t now) {
+  // Allow two update periods for 1 Hz receivers. Unrelated sentences cannot renew a stale component.
+  constexpr auto max_age = TIME_MS2I(2000);
+  // Forget expired timestamps so a tick wrap cannot make them look fresh again.
+  if (position_ticks_ && now - *position_ticks_ >= max_age) position_ticks_.reset();
+  if (fix_ticks_ && now - *fix_ticks_ >= max_age) fix_ticks_.reset();
+  if (accuracy_ticks_ && now - *accuracy_ticks_ >= max_age) accuracy_ticks_.reset();
+}
+
 void GpsDriver::UpdateFixQuality(QualityUpdate update) {
   xbot::service::Lock lock(&quality_mutex_);
   const auto now = chVTGetSystemTimeX();
+  ExpireStaleQuality(now);
   if (update == QualityUpdate::Solution || update == QualityUpdate::Position) {
     position_ticks_ = now;
     // GGA reports the RTK stage separately from GST accuracy.
@@ -33,12 +43,10 @@ void GpsDriver::UpdateFixQuality(QualityUpdate update) {
 }
 
 GpsDriver::FixQuality GpsDriver::GetFixQuality() {
-  // Allow two update periods for 1 Hz receivers. Unrelated sentences cannot renew a stale component.
-  constexpr auto max_age = TIME_MS2I(2000);
   xbot::service::Lock lock(&quality_mutex_);
-  const auto now = chVTGetSystemTimeX();
-  if (!quality_has_fix_ || !std::isfinite(quality_.horizontal_accuracy_m) || quality_.horizontal_accuracy_m < 0 ||
-      now - position_ticks_ >= max_age || now - fix_ticks_ >= max_age || now - accuracy_ticks_ >= max_age) {
+  ExpireStaleQuality(chVTGetSystemTimeX());
+  if (!quality_has_fix_ || !position_ticks_ || !fix_ticks_ || !accuracy_ticks_ ||
+      !std::isfinite(quality_.horizontal_accuracy_m) || quality_.horizontal_accuracy_m < 0) {
     return {};
   }
   return quality_;

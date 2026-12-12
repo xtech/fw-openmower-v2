@@ -6,6 +6,7 @@
 #define XBOT_DRIVER_GPS_GPS_DRIVER_H
 
 #include <etl/delegate.h>
+#include <etl/optional.h>
 
 #include <debug/debuggable_driver.hpp>
 
@@ -125,7 +126,8 @@ class GpsDriver : public DebuggableDriver {
   MUTEX_DECL(quality_mutex_);
   FixQuality quality_{};
   bool quality_has_fix_ = false;
-  systime_t position_ticks_ = 0, fix_ticks_ = 0, accuracy_ticks_ = 0;
+  etl::optional<systime_t> position_ticks_, fix_ticks_, accuracy_ticks_;
+  void ExpireStaleQuality(systime_t now);
 
   // Extend the config struct by a pointer to this instance, so that we can access it in callbacks.
   struct UARTConfigEx : UARTConfig {
