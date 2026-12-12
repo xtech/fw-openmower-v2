@@ -12,7 +12,17 @@
 #include "ch.h"
 #include "hal.h"
 
+namespace {
+
+// VRECHG[1:0] of REG_Charger_Control, as a fraction of the VFB regulation voltage (BQ2576 datasheet).
+constexpr float RECHARGE_FRACTIONS[] = {0.930f, 0.943f, 0.952f, 0.976f};
+
+}  // namespace
+
 bool BQ2576::init() {
+  // A reset discards the previous configuration. A failed readback leaves that limit unknown.
+  charge_voltage_ = std::numeric_limits<float>::quiet_NaN();
+  recharge_fraction_ = std::numeric_limits<float>::quiet_NaN();
   uint8_t result = 0;
 
   bool readOk = readRegister(REG_PART_INFORMATION, result);
@@ -59,7 +69,18 @@ bool BQ2576::init() {
     ULOG_ERROR("Charger: Error writing ADC_Control");
   }
 
+  // Read back the two voltage limits this driver keeps cached: the board may strap them by pin
+  // instead of programming them over I2C (our YardForce carrier does), so they are only known after
+  // the chip has reset to its defaults - and they are configuration, no need to poll them.
+  if (!readChargeVoltageTarget(charge_voltage_)) {
+    ULOG_ERROR("Charger: Error reading Charge_Voltage_Limit");
+  }
+
+  // The watchdog write restores the retained VRECHG bits. Read the threshold after that write.
   resetWatchdog();
+  if (!readReChargeFraction(recharge_fraction_)) {
+    ULOG_ERROR("Charger: Error reading recharge threshold");
+  }
 
   return success;
 }
@@ -184,10 +205,9 @@ bool BQ2576::setChargingVoltage(float voltage_v) {
   uint16_t reg_val = static_cast<uint16_t>((vfb_mv - 1504.0f) / 2.0f);
   reg_val &= 0b11111;  // Mask [4:0]
 
-  // Cache the actual clamped voltage that the hardware will achieve
-  charge_voltage_ = vfb_mv / (1000.0f * vfb_ratio_);
-
-  return writeRegister16(REG_Charge_Voltage_Limit, reg_val);
+  if (!writeRegister16(REG_Charge_Voltage_Limit, reg_val)) return false;
+  charge_voltage_ = (1504.0f + 2.0f * reg_val) / (1000.0f * vfb_ratio_);
+  return true;
 }
 
 bool BQ2576::resetWatchdog() {
@@ -195,8 +215,12 @@ bool BQ2576::resetWatchdog() {
 }
 
 bool BQ2576::setReChargeVoltage(ReChargeVoltage recharge_voltage) {
-  charger_control_reg_ = (charger_control_reg_ & 0b00111111) | ((static_cast<uint8_t>(recharge_voltage) & 0x03) << 6);
-  return writeRegister8(REG_Charger_Control, charger_control_reg_);
+  const uint8_t index = static_cast<uint8_t>(recharge_voltage) & 0x03;
+  const uint8_t value = (charger_control_reg_ & 0b00111111) | (index << 6);
+  if (!writeRegister8(REG_Charger_Control, value)) return false;
+  charger_control_reg_ = value;
+  recharge_fraction_ = RECHARGE_FRACTIONS[index];
+  return true;
 }
 
 bool BQ2576::getChargerStatus(uint8_t& status1, uint8_t& status2, uint8_t& status3) {
@@ -300,6 +324,18 @@ CHARGER_STATUS BQ2576::getChargerStatus() {
     default: return CHARGER_STATUS::COMMS_ERROR;
   }
 
+  // A charge cycle also "terminates" when the input disappears: the criterion is "battery above the
+  // recharge threshold AND current below the termination current" (datasheet 8.3.4.4), and pulling
+  // the dock drops the current to zero while the pack is still above it - so CHARGE_STAT latches
+  // DONE although the pack is not full. PG_STAT (status2 bit 7, "input power good") comes from the
+  // same register read as CHARGE_STAT: Without power good, that DONE is the end of the input,
+  // not the end of the charge. Every consumer (sound, panel, high level) reads DONE as "fully charged",
+  // so report it as "not charging".
+  const bool power_good = (status2 & 0b10000000) != 0;
+  if (status == CHARGER_STATUS::DONE && !power_good) {
+    status = CHARGER_STATUS::NOT_CHARGING;
+  }
+
   // Without a pack the charger flaps between an active phase and DONE (bulk capacitors
   // only). Report that as one clean status instead of letting every consumer see the
   // edges. A failed ADC read only skips this sample, the phase itself stays valid.
@@ -314,4 +350,23 @@ CHARGER_STATUS BQ2576::getChargerStatus() {
     }
   }
   return status;
+}
+
+bool BQ2576::readChargeVoltageTarget(float& result) {
+  uint16_t reg_val = 0;
+  if (!readRegister(REG_Charge_Voltage_Limit, reg_val)) return false;
+
+  // Same encoding setChargingVoltage() writes: 5 bits, FB voltage from 1504 mV in 2 mV steps.
+  const float vfb_mv = 1504.0f + 2.0f * static_cast<float>(reg_val & 0b11111);
+  result = vfb_mv / (1000.0f * vfb_ratio_);
+  return true;
+}
+
+bool BQ2576::readReChargeFraction(float& fraction) {
+  uint8_t reg = 0;
+  if (!readRegister(REG_Charger_Control, reg)) return false;
+
+  // VRECHG[1:0] = bits 7:6, the same encoding setReChargeVoltage() writes.
+  fraction = RECHARGE_FRACTIONS[(reg >> 6) & 0x03];
+  return true;
 }

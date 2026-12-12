@@ -56,9 +56,10 @@ class BQ2576 : public ChargerDriver {
   static constexpr uint8_t REG_Precharge_and_Termination_Control = 0x14;
   static constexpr uint8_t REG_Charge_Voltage_Limit = 0x00;
 
-  const float vfb_ratio_;                                           // VFB/VBATREG
-  const float r_ac_sense_;                                          // 0 = No Rac_sns
-  float charge_voltage_ = std::numeric_limits<float>::quiet_NaN();  // Cached charge voltage set-point
+  const float vfb_ratio_;                                              // VFB/VBATREG
+  const float r_ac_sense_;                                             // 0 = No Rac_sns
+  float charge_voltage_ = std::numeric_limits<float>::quiet_NaN();     // Cached charge voltage set-point
+  float recharge_fraction_ = std::numeric_limits<float>::quiet_NaN();  // Cached recharge threshold / CV
 
   // Charger control (0x17) persistent state
   // Defaults: VRECHG=95.2%, DIS_CE_PIN=1, EN_CHG_BIT_RESET_BEHAVIOR=1, EN_CHG=1
@@ -73,6 +74,11 @@ class BQ2576 : public ChargerDriver {
   bool readRegister(uint8_t reg, uint16_t &result);
   bool writeRegister8(uint8_t reg, uint8_t value);
   bool writeRegister16(uint8_t reg, uint16_t value);
+
+  /// @brief Read the active charge-voltage set point from the chip (5 bits, FB 1504 mV + 2 mV steps).
+  bool readChargeVoltageTarget(float &result);
+  /// @brief Read VRECHG[1:0] of REG_Charger_Control as a fraction of the set point.
+  bool readReChargeFraction(float &fraction);
 
   bool getChargerStatus(uint8_t &status1, uint8_t &status2, uint8_t &status3);
   bool getChargerFlags(uint8_t &flags1, uint8_t &flags2, uint8_t &flags3);
@@ -101,6 +107,11 @@ class BQ2576 : public ChargerDriver {
 
   float getChargeVoltageTarget() const override {
     return charge_voltage_;
+  }
+
+  /// @brief Recharge threshold as a fraction of the charge-voltage set point (cached at init()).
+  float getReChargeFraction() const override {
+    return recharge_fraction_;
   }
 };
 

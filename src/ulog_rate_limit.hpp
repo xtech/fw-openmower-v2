@@ -1,23 +1,43 @@
 // ulog_rate_limit.hpp (C/C++ compatible)
 #pragma once
 
+#include <stdint.h>
+
 #include "ch.h"
 #include "ulog.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Rate limiting state for one log call site, see ULOG_EVERY_MS() below.
+ *
+ * Lives in a .cpp on purpose: the check is 7 instructions plus two literal words per call site when
+ * inlined (~34 bytes each). With the helper the call site shrinks to ~14 bytes and the logic exists
+ * once in flash.
+ *
+ * @param last_ticks  State of this call site, 0 = never logged.
+ * @param period_ticks Minimum interval in system ticks (use TIME_MS2I()).
+ * @return true if the caller should log now (updates @p last_ticks in that case).
+ */
+bool UlogRateLimit(uint32_t* last_ticks, uint32_t period_ticks);
+
+#ifdef __cplusplus
+}
+#endif
 
 // Helpers to make per-callsite unique statics
 #define ULOG_RL_JOIN_INNER(a, b) a##b
 #define ULOG_RL_JOIN(a, b) ULOG_RL_JOIN_INNER(a, b)
 
 // Log at most once per period_ms
-#define ULOG_EVERY_MS(level, period_ms, fmt, ...)                                          \
-  do {                                                                                     \
-    static systime_t ULOG_RL_JOIN(_ulog_last_, __LINE__) = 0;                              \
-    systime_t _now = chVTGetSystemTimeX();                                                 \
-    if (ULOG_RL_JOIN(_ulog_last_, __LINE__) == 0 ||                                        \
-        (systime_t)(_now - ULOG_RL_JOIN(_ulog_last_, __LINE__)) >= TIME_MS2I(period_ms)) { \
-      ULOG_RL_JOIN(_ulog_last_, __LINE__) = _now;                                          \
-      ULOG_##level(fmt, ##__VA_ARGS__);                                                    \
-    }                                                                                      \
+#define ULOG_EVERY_MS(level, period_ms, fmt, ...)                                    \
+  do {                                                                               \
+    static uint32_t ULOG_RL_JOIN(_ulog_last_, __LINE__) = 0;                         \
+    if (UlogRateLimit(&ULOG_RL_JOIN(_ulog_last_, __LINE__), TIME_MS2I(period_ms))) { \
+      ULOG_##level(fmt, ##__VA_ARGS__);                                              \
+    }                                                                                \
   } while (0)
 
 // Log only once per callsite
@@ -40,15 +60,12 @@
   } while (0)
 
 // Arg variants (pass a tag/context via uLog arg)
-#define ULOG_ARG_EVERY_MS(level, period_ms, arg, fmt, ...)                                     \
-  do {                                                                                         \
-    static systime_t ULOG_RL_JOIN(_ulog_last_arg_, __LINE__) = 0;                              \
-    systime_t _now = chVTGetSystemTimeX();                                                     \
-    if (ULOG_RL_JOIN(_ulog_last_arg_, __LINE__) == 0 ||                                        \
-        (systime_t)(_now - ULOG_RL_JOIN(_ulog_last_arg_, __LINE__)) >= TIME_MS2I(period_ms)) { \
-      ULOG_RL_JOIN(_ulog_last_arg_, __LINE__) = _now;                                          \
-      ULOG_ARG_##level(arg, fmt, ##__VA_ARGS__);                                               \
-    }                                                                                          \
+#define ULOG_ARG_EVERY_MS(level, period_ms, arg, fmt, ...)                               \
+  do {                                                                                   \
+    static uint32_t ULOG_RL_JOIN(_ulog_last_arg_, __LINE__) = 0;                         \
+    if (UlogRateLimit(&ULOG_RL_JOIN(_ulog_last_arg_, __LINE__), TIME_MS2I(period_ms))) { \
+      ULOG_ARG_##level(arg, fmt, ##__VA_ARGS__);                                         \
+    }                                                                                    \
   } while (0)
 
 // Optional: convenience wrappers if a string tag is provided by the file/class
