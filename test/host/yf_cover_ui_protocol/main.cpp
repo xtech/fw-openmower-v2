@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cobs.h>
+#include <etl/crc16_ccitt.h>
+
+#include <algorithm>
+#include <cassert>
+#include <services.hpp>
+#include <string>
+#include <vector>
+#include <xbot-service-interface/HeatshrinkEncode.hpp>
+
+#include "drivers/input/gpio_input_driver.hpp"
+#include "yf_cover_ui.hpp"
+
+using namespace xbot::driver::ui;
+using Bytes = std::vector<uint8_t>;
+using Event = InputEventType;
+using Events = std::vector<Event>;
+
+uint32_t xbot::service::system::getTimeMicros() {
+  return ticks * 100U;
+}
+void GpioInputDriver::tick() {
+}
+
+static Bytes oem(uint16_t id, const Bytes& payload = {}) {
+  Bytes frame(6 + payload.size());
+  OEMBuildFrame(frame.data(), id, payload.data(), payload.size());
+  return frame;
+}
+
+static Bytes om(Bytes data) {
+  etl::crc16_ccitt crc;
+  crc.add(data.data(), data.data() + data.size());
+  const auto value = crc.value();
+  data.push_back(value);
+  data.push_back(value >> 8);
+  Bytes frame(data.size() + 2);
+  const auto result = cobs_encode(frame.data(), frame.size() - 1, data.data(), data.size());
+  assert(result.status == COBS_ENCODE_OK && result.out_len + 1 == frame.size());
+  return frame;
+}
+
+static Bytes s1(bool pressed) {
+  Bytes keys(13, 1);
+  if (pressed) keys[1] = 0;
+  return oem(0x5062, keys);
+}
+
+struct Panel {
+  UARTDriver uart{};
+  YFCoverUI driver;
+  Input input{};
+
+  Panel() {
+    ticks = 1000;
+    input_service.events.clear();
+    driver.Start(&uart);
+  }
+
+  void bind(uint8_t channel) {
+    input.idx = 1;
+    input.yf_cover_ui.channel = channel;
+    driver.AddInput(&input);
+  }
+
+  // Run the real driver loop until it blocks for more UART input.
+  void step(uint32_t ms, const Bytes& bytes = {}) {
+    struct NextWait {};
+    bool delivered = false;
+    wait_hook = [&]() -> eventmask_t {
+      if (delivered) throw NextWait{};
+      delivered = true;
+      ticks += TIME_MS2I(ms);
+      eventmask_t events = 0;
+      for (auto byte : bytes) {
+        uart.rx[uart.capacity - uart.buf.NDTR] = byte;
+        if (--uart.buf.NDTR == 0) {
+          uart.config->rxend_cb(&uart);
+          events |= 1;
+        }
+        if (byte == 0) events |= 2;
+      }
+      return events;
+    };
+    try {
+      run_thread();
+    } catch (const NextWait&) {
+    }
+    wait_hook = {};
+  }
+
+  void delay(uint32_t ms) {
+    while (ms >= 100) {
+      step(100);
+      ms -= 100;
+    }
+    if (ms) step(ms);
+  }
+
+  void link(bool sa = false) {
+    uart.sent.clear();
+    const std::string version = sa ? "RM ECOW_V1.01_2019(201127)" : "RM EC4_V1.00_2020(210629)";
+    const auto report = oem(0xfffb, Bytes(version.begin(), version.end()));
+    for (const auto& frame :
+         {oem(0x4001, {0}), oem(0xffff), oem(0xfffe), oem(0xfffd, {uint8_t(sa ? 3 : 6)}), report, report})
+      step(100, frame);
+    assert(driver.IsAvailable());
+    assert(uart.sent.at(0) == oem(0xffff));
+    assert(uart.sent.at(1) == oem(0xfffe));
+    assert(uart.sent.at(5) == oem(0x0000));
+    assert(OEMFrameIdFrom(uart.sent.at(6).data() + 3) == (sa ? 0x508b : 0x508e));
+  }
+};
+
+static void testPanelHandshake() {
+  Panel panel;
+  panel.bind(0x80 | 4);
+  panel.link();
+  panel.step(100, s1(true));
+  panel.step(100, s1(false));
+  assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
+  panel.delay(3100);
+  assert(!panel.driver.IsAvailable());
+  panel.link(true);
+}
+
+int main() {
+  testPanelHandshake();
+}

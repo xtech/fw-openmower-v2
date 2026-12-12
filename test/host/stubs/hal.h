@@ -1,0 +1,50 @@
+#pragma once
+#include <vector>
+
+#include "ch.h"
+using ioline_t = int;
+constexpr int LINE_GPIO7 = 7;
+constexpr int PAL_MODE_OUTPUT_PUSHPULL = 0;
+constexpr int USART_CR1_CMIE = 1;
+constexpr int MSG_OK = 0;
+struct UARTDriver;
+struct UARTConfig {
+  uint32_t speed, cr1;
+  void (*rx_cm_cb)(UARTDriver*);
+  void (*rxend_cb)(UARTDriver*);
+};
+struct Stream {
+  uint32_t NDTR;
+};
+struct Dma {
+  Stream* stream;
+};
+struct UARTDriver {
+  const UARTConfig* config{};
+  Stream buf{};
+  Dma dma{&buf};
+  Dma* dmarx = &dma;
+  uint8_t* rx{};
+  size_t capacity{};
+  std::vector<std::vector<uint8_t>> sent;
+};
+inline int uartStart(UARTDriver* u, UARTConfig* c) {
+  u->config = c;
+  return MSG_OK;
+}
+inline void uartStartReceive(UARTDriver* u, size_t len, uint8_t* data) {
+  u->capacity = len;
+  u->rx = data;
+  u->buf.NDTR = len;
+}
+inline void uartStartReceiveI(UARTDriver* u, size_t len, uint8_t* data) {
+  uartStartReceive(u, len, data);
+}
+inline int uartSendFullTimeout(UARTDriver* u, size_t* n, uint8_t* p, int) {
+  u->sent.emplace_back(p, p + *n);
+  return MSG_OK;
+}
+inline void palSetLineMode(int, int) {
+}
+inline void palWriteLine(int, int) {
+}
