@@ -169,7 +169,7 @@ class YFCoverUIProtocolBase {
    * @return true once a complete frame of this protocol has been received.
    *
    * This is how the driver tells the panel families apart: a panel that talks with a valid
-   * framing of one protocol is that protocol's panel (both families send on their own).
+   * framing of one protocol is that protocol's panel.
    */
   [[nodiscard]] bool HasSeenFrame() const {
     return frames_seen_ != 0;

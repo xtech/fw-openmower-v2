@@ -46,9 +46,9 @@ void YFCoverUIOMProtocol::Reset() {
 
 void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now) {
   if (!started_) {
-    // Prime the timers: poll the panel right away, the first UI update follows after 500 ms.
+    // A reply to a discovery poll already established presence.
     started_ = true;
-    last_version_poll_ticks_ = now - TIME_MS2I(VERSION_POLL_MS);
+    last_version_poll_ticks_ = open_ ? now : now - TIME_MS2I(VERSION_POLL_MS);
     last_ui_update_ticks_ = now - TIME_MS2I(500);
   }
 

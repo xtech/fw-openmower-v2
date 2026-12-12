@@ -124,6 +124,7 @@ void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
   // Panel family not known yet: hand the bytes to both implementations and take the one that
   // completes a valid frame first. The OM framing (COBS + CRC16) is the stronger signature, so it
   // is tried first; the OEM framing (55 AA + 8 bit sum) follows.
+  quiet_since_ticks_ = chVTGetSystemTimeX();
   om_protocol_.OnRx(bytes, len);
   if (om_protocol_.HasSeenFrame()) {
     ActivateProtocol(&om_protocol_);

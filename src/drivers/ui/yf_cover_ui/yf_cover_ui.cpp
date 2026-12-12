@@ -122,8 +122,7 @@ void YFCoverUI::Start(UARTDriver* uart) {
   oem_protocol_.Init(tx, events);
   om_protocol_.SetDebugMask(&debug_mask_);
   oem_protocol_.SetDebugMask(&debug_mask_);
-  // The panel family is not known yet: both implementations listen (and stay quiet) until one of
-  // them completes a valid frame, see FeedRx().
+  // Both implementations listen until one receives a valid frame, see FeedRx().
   RestartDetection();
 
   thread_ = chThdCreateStatic(&wa_, sizeof(wa_), NORMALPRIO - 1, ThreadHelper, this);
@@ -191,6 +190,12 @@ void YFCoverUI::ThreadFunc() {
       CheckDetectionDeadline(now_ticks);
     } else {
       selected_impl_ = nullptr;
+      // Some C500 builds only speak when polled. Allow more than two OEM ping intervals
+      // of silence before probing. Both parsers keep listening until a panel answers.
+      if (Elapsed(now_ticks, quiet_since_ticks_, YFCoverUIOMProtocol::VERSION_POLL_MS)) {
+        om_protocol_.SendVersionRequest();
+        quiet_since_ticks_ = now_ticks;
+      }
     }
 
     UpdateNoLinkReport(now_ticks, probe_start);
@@ -204,6 +209,7 @@ void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
 }
 
 void YFCoverUI::RestartDetection() {
+  quiet_since_ticks_ = chVTGetSystemTimeX();
   // Drop the detected family and the state of both implementations: the next panel frame picks the
   // family again (a panel that was swapped or re-flashed is picked up without a reboot).
   if (protocol_impl_ != nullptr) {

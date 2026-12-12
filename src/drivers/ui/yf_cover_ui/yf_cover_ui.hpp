@@ -11,9 +11,8 @@
  * @file yf_cover_ui.hpp
  * @brief Driver for the YardForce Cover UI (yf_cover_ui) panel on a YardForce mower.
  *
- * The panel hangs on UART7 (115200 8N1). There is no protocol configuration: both known panel
- * families talk on their own, so the driver listens from boot on and picks the family from the
- * first valid frame (see YFCoverUIProtocolBase::HasSeenFrame()):
+ * The panel hangs on UART7 (115200 8N1). The first valid frame identifies the panel family.
+ * After five seconds of silence the driver requests the version from passive OM panels.
  *  - OM:  OpenMower COBS/CRC-16 protocol - stock C500 panels re-flashed with the OM firmware and
  *         the graphically modified panels (see yf_cover_ui_protocol_om.hpp)
  *  - OEM: the original YardForce mainboard protocol (see yf_cover_ui_protocol_oem.hpp)
@@ -154,6 +153,7 @@ class YFCoverUI : public InputDriver {
   static constexpr uint32_t SELECT_DEADLINE_MS = 5000;
   YFCoverUIProtocolBase* selected_impl_ = nullptr;  ///< family detected, handshake deadline running
   uint32_t selected_ticks_ = 0;                     ///< when it was detected
+  uint32_t quiet_since_ticks_ = 0;                  ///< last RX activity or version probe during discovery
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
   // thread. It has to hold everything that arrives while the thread is busy: the OM messages are at

@@ -144,7 +144,43 @@ static void testPressTiming() {
   }
 }
 
+static void testQuietDiscovery() {
+  Panel panel;
+  const auto request = om({0xb0, 0, 0, 0});
+  panel.delay(4900);
+  assert(panel.uart.sent.empty());
+  panel.step(100);
+  assert(panel.uart.sent == std::vector<Bytes>{request});
+  assert(!panel.driver.IsAvailable());
+  panel.delay(5000);
+  assert(panel.uart.sent.size() == 2 && panel.uart.sent.back() == request);
+  panel.step(10, om({0xb0, 0, 206, 0}));
+  assert(panel.driver.IsAvailable());
+  assert(panel.uart.sent.size() == 2);
+  panel.delay(5300);
+  assert(!panel.driver.IsAvailable());
+  panel.uart.sent.clear();
+  panel.delay(5000);
+  assert(panel.uart.sent == std::vector<Bytes>{request});
+  panel.step(10, om({0xb0, 0, 206, 0}));
+  assert(panel.driver.IsAvailable());
+
+  Panel active;
+  for (int i = 0; i < 3; i++) {
+    active.delay(3900);
+    active.step(100, {0x55});
+    assert(active.uart.sent.empty());
+  }
+  active.link();
+  for (int i = 0; i < 6; i++) {
+    active.delay(900);
+    active.step(100, oem(0x501d));
+  }
+  assert(std::count(active.uart.sent.begin(), active.uart.sent.end(), request) == 0);
+}
+
 int main() {
+  testQuietDiscovery();
   testPressTiming();
   testPanelHandshake();
 }

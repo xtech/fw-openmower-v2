@@ -288,6 +288,8 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   void Reset() override;
   void OnRx(const uint8_t* data, size_t len) override;
   void Tick(const YFCoverUIStatus& status, uint32_t now) override;
+  /// Also used to solicit a reply on an otherwise silent UART during discovery.
+  void SendVersionRequest();
 
  private:
   // ---- Protocol RX ----
@@ -300,7 +302,6 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
 
   // ---- Protocol TX ----
   void SendMessage(const void* msg, size_t size);
-  void SendVersionRequest();
   void SendLeds(const YFCoverUIStatus& status);
   void SendStatus(const YFCoverUIStatus& status, uint8_t emergency_bitmask);
   void SendHighLevelState(const YFCoverUIStatus& status);
