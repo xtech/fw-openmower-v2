@@ -79,9 +79,6 @@ void YFCoverUI::UpdatePresence() {
   }
 
   ULOG_WARNING("YFCoverUI: panel timeout, marking unavailable");
-  emergency_state_.store(0);
-  UpdateEmergencyInputs();
-  ReleaseButtonInputs();
   // Back to detection: a panel that gets swapped or re-flashed is picked up again without a reboot
   // (the next frame decides the family).
   RestartDetection();

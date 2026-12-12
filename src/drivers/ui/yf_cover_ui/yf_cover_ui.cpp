@@ -189,7 +189,6 @@ void YFCoverUI::ThreadFunc() {
       UpdatePresence();
       CheckDetectionDeadline(now_ticks);
     } else {
-      selected_impl_ = nullptr;
       // Some C500 builds only speak when polled. Allow more than two OEM ping intervals
       // of silence before probing. Both parsers keep listening until a panel answers.
       if (Elapsed(now_ticks, quiet_since_ticks_, YFCoverUIOMProtocol::VERSION_POLL_MS)) {
@@ -203,6 +202,7 @@ void YFCoverUI::ThreadFunc() {
 }
 
 void YFCoverUI::ActivateProtocol(YFCoverUIProtocolBase* impl) {
+  selected_ticks_ = chVTGetSystemTimeX();
   protocol_impl_ = impl;
   protocol_impl_->SetProbing(false);
   ULOG_INFO("YFCoverUI: detected a %s panel", (impl->Type() == YFCoverUIProtocol::OEM) ? "OEM" : "OpenMower");
@@ -213,7 +213,7 @@ void YFCoverUI::RestartDetection() {
   // Drop the detected family and the state of both implementations: the next panel frame picks the
   // family again (a panel that was swapped or re-flashed is picked up without a reboot).
   if (protocol_impl_ != nullptr) {
-    protocol_impl_->Reset();
+    ClearPanelInputs();
     protocol_impl_ = nullptr;
   }
   om_protocol_.Reset();
@@ -226,18 +226,11 @@ void YFCoverUI::CheckDetectionDeadline(const uint32_t now_ticks) {
   // A family that never completes its handshake gets a deadline: without it one frame from a panel
   // that then lost power would pin the detection to that family forever.
   if (protocol_impl_ == nullptr) return;
-  if (protocol_impl_ != selected_impl_) {
-    selected_impl_ = protocol_impl_;
-    selected_ticks_ = now_ticks;
-    return;
-  }
   if (protocol_impl_->IsOpen()) return;
   if (!Elapsed(now_ticks, selected_ticks_, SELECT_DEADLINE_MS)) return;
 
   ULOG_INFO("YFCoverUI: panel did not complete the handshake within %u ms, looking again",
             (unsigned)SELECT_DEADLINE_MS);
-  selected_impl_ = nullptr;
-  ReleaseButtonInputs();
   RestartDetection();
 }
 

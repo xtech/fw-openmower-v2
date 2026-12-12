@@ -151,9 +151,8 @@ class YFCoverUI : public InputDriver {
   static constexpr uint32_t UNIDENTIFIED_LOG_MS = 10000;       ///< Interval of the "no panel link" log
   /// A detected family has to complete its handshake within this, else detection starts over.
   static constexpr uint32_t SELECT_DEADLINE_MS = 5000;
-  YFCoverUIProtocolBase* selected_impl_ = nullptr;  ///< family detected, handshake deadline running
-  uint32_t selected_ticks_ = 0;                     ///< when it was detected
-  uint32_t quiet_since_ticks_ = 0;                  ///< last RX activity or version probe during discovery
+  uint32_t selected_ticks_ = 0;     ///< when it was detected
+  uint32_t quiet_since_ticks_ = 0;  ///< last RX activity or version probe during discovery
   // Continuous DMA receive buffer. The UART driver (unlike the Serial driver) does not queue
   // incoming bytes, so we receive into a circular DMA buffer and process NDTR deltas on the comms
   // thread. It has to hold everything that arrives while the thread is busy: the OM messages are at
@@ -236,14 +235,8 @@ class YFCoverUI : public InputDriver {
   /** @brief Update all emergency Input objects from the current emergency_state_. */
   void UpdateEmergencyInputs();
 
-  /**
-   * @brief Release all button Input objects that are currently active.
-   *
-   * Called when the panel link is lost: a key that was held over the disconnect would otherwise
-   * stay active in the input service (with its old press timestamp), so the next short tap after
-   * the reconnect would be classified as a long press.
-   */
-  void ReleaseButtonInputs();
+  /// Discard panel levels on both a failed handshake and an established link loss.
+  void ClearPanelInputs();
 };
 
 }  // namespace xbot::driver::ui

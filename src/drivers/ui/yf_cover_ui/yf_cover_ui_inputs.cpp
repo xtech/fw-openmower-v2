@@ -203,10 +203,12 @@ void YFCoverUI::UpdateEmergencyInputs() {
   }
 }
 
-void YFCoverUI::ReleaseButtonInputs() {
-  for (Input& input : Inputs()) {
-    if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel)) input.Cancel();
-  }
+void YFCoverUI::ClearPanelInputs() {
+  // The OM panel can report sensors before its version reply. Only the live levels belong to
+  // this session. Pending input emergencies and the EmergencyService latch have their own lifetime.
+  emergency_state_.store(0);
+  rain_detected_.store(false);
+  for (Input& input : Inputs()) input.Cancel();
 }
 
 void YFCoverUI::AdjustVolume(const int8_t direction) {

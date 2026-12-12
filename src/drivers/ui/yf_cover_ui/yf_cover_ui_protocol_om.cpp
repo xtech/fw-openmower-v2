@@ -57,11 +57,7 @@ void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now
   // the panel genuinely failed to answer.
   if (version_pending_ && Elapsed(now, version_request_ticks_, VERSION_TIMEOUT_MS)) {
     version_pending_ = false;
-    if (open_) {
-      open_ = false;
-      // Drop the panel's emergency state, an unplugged panel must not latch an emergency.
-      if (events_.emergency) events_.emergency(0);
-    }
+    open_ = false;
   }
 
   // --- Periodic presence poll ---

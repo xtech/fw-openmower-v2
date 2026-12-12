@@ -195,7 +195,30 @@ static void testCancelOnTimeout() {
   }
 }
 
+static void testSessionCleanup() {
+  for (bool connected : {false, true}) {
+    Panel panel;
+    panel.bind(static_cast<uint8_t>(YFCoverUIChannel::STOP1));
+    panel.input.emergency_reason = EmergencyReason::STOP | EmergencyReason::LATCH;
+    if (connected) panel.step(1, om({0xb0, 0, 206, 0}));
+    // A real release that has not been consumed by EmergencyService must survive the disconnect.
+    panel.step(1, om({0xb4, 3}));
+    panel.step(100, om({0xb4, 0}));
+    panel.step(1, om({0xb4, 3}));
+    panel.step(1, om({0xb5, 0, 0, 0, 0, 0, 1, 0, 0, 0}));
+    assert(panel.driver.IsRainDetected() && panel.input.IsActive());
+    input_service.events.clear();
+    panel.delay(5400);
+    assert(!panel.input.IsActive() && !panel.driver.IsRainDetected());
+    assert(panel.input.GetAndClearPendingEmergency());
+    assert(input_service.events == Events{Event::INACTIVE});
+    panel.link();
+    assert(!panel.input.IsActive());
+  }
+}
+
 int main() {
+  testSessionCleanup();
   testCancelOnTimeout();
   testQuietDiscovery();
   testPressTiming();
