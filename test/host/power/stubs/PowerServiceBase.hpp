@@ -10,8 +10,9 @@
 
 namespace xbot::service {
 struct ServiceSchedule {
-  template <typename... Args>
-  explicit ServiceSchedule(Args&&...) {
+  template <typename Service>
+  ServiceSchedule(Service& service, int, std::function<void()> tick) {
+    service.publish = tick;
   }
 };
 struct Schedule {
@@ -23,6 +24,8 @@ struct PowerServiceBase {
   PowerServiceBase(uint16_t, void*, size_t) {
   }
   std::function<void()> scheduler_;
+  std::function<void()> publish;
+  float sent_battery_percent = -1.0f;
   struct Flag {
     bool valid = false;
     bool value = false;
@@ -42,6 +45,7 @@ struct PowerServiceBase {
     return true;
   }
   void StartTransaction() {
+    sent_battery_percent = -1.0f;
   }
   void CommitTransaction() {
   }
@@ -55,7 +59,8 @@ struct PowerServiceBase {
   }
   void SendChargerEnabled(bool) {
   }
-  void SendBatteryPercentage(float) {
+  void SendBatteryPercentage(float percent) {
+    sent_battery_percent = percent;
   }
   void SendChargerInputCurrent(float) {
   }

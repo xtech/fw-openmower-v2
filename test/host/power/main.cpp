@@ -39,18 +39,25 @@ static void testBatteryRecovery() {
   PowerService service(1);
   service.SetDriver(&charger);
   service.BatteryEmptyVoltage = {true, 24.0f};
-  const auto tick = [&] { service.scheduler_(); };
+  const auto tick = [&] {
+    service.scheduler_();
+    service.publish();
+  };
   tick();
   assert(service.IsHealthy() && std::isnan(service.GetBatteryPercent()));
+  assert(std::isnan(service.sent_battery_percent));
   uint16_t vb = 13500;  // 27 V
   memcpy(bus.registers + 0x33, &vb, sizeof(vb));
   tick();
   const float before = service.GetBatteryPercent();
   assert(std::fabs(before - 0.9383f) < 0.001f);
+  assert(service.sent_battery_percent == before);
+  // A voltage read can fail while the charger status register still reads normally.
   bus.failed_register = 0x33;
   for (int i = 0; i < 3; i++) {
     tick();
     assert(service.GetBatteryPercent() == before);
+    assert(std::isnan(service.sent_battery_percent));
   }
   assert(!service.IsHealthy());
   // Reconfiguration with a different threshold cannot change an old measurement.
@@ -58,10 +65,42 @@ static void testBatteryRecovery() {
   bus.failed_register = -1;
   tick();
   assert(service.IsHealthy() && service.GetBatteryPercent() == before);
+  assert(std::isnan(service.sent_battery_percent));
   vb = 13000;  // 26 V
   memcpy(bus.registers + 0x33, &vb, sizeof(vb));
   tick();
   assert(std::fabs(service.GetBatteryPercent() - 0.455f) < 0.001f);
+  assert(service.sent_battery_percent == service.GetBatteryPercent());
+
+  bus.failed_register = 0x21;  // Charger status register
+  tick();
+  assert(std::isnan(service.sent_battery_percent));
+  bus.failed_register = -1;
+  vb = 12500;  // 25 V is a valid 0% with the new threshold.
+  memcpy(bus.registers + 0x33, &vb, sizeof(vb));
+  tick();
+  assert(service.sent_battery_percent == 0.0f);
+  service.BatteryEmptyVoltage.value = 30.0f;  // Empty above full
+  tick();
+  assert(std::isnan(service.sent_battery_percent));
+  service.BatteryEmptyVoltage.value = 25.0f;
+  vb = 0;
+  memcpy(bus.registers + 0x33, &vb, sizeof(vb));
+  tick();
+  assert(std::isnan(service.sent_battery_percent));
+
+  // Restarting the service must not re-publish the retained panel value before the first poll.
+  vb = 13500;
+  memcpy(bus.registers + 0x33, &vb, sizeof(vb));
+  tick();
+  assert(service.sent_battery_percent > 0.0f);
+  assert(static_cast<PowerServiceBase&>(service).OnStart());
+  service.publish();
+  assert(std::isnan(service.sent_battery_percent));
+  tick();
+  assert(std::isnan(service.sent_battery_percent));
+  tick();
+  assert(service.sent_battery_percent > 0.0f);
 }
 
 int main() {

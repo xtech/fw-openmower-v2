@@ -109,8 +109,8 @@ class PowerService : public PowerServiceBase {
   void driver_tick_();
   void update_charger_();
   void read_adc_();
-  /// Called with mtx_ held after a successful battery voltage read.
-  void update_battery_percent_();
+  /// Called with mtx_ held. Returns true if this sample produced a new estimate.
+  bool update_battery_percent_();
 
   ServiceSchedule tick_schedule_{*this, 1'000'000,
                                  XBOT_FUNCTION_FOR_METHOD(PowerService, &PowerService::service_tick_, this)};
@@ -122,6 +122,7 @@ class PowerService : public PowerServiceBase {
   float adapter_volts_ = 0;
   float battery_volts_ = std::numeric_limits<float>::quiet_NaN();    ///< NaN = not measured yet
   float battery_percent_ = std::numeric_limits<float>::quiet_NaN();  ///< 0..1 state of charge, NaN = not measured yet
+  bool battery_percent_valid_ = false;  ///< Latest poll produced a usable estimate for telemetry.
 
   // Most designs don't have these
   float adapter_volts_adc_ = std::numeric_limits<float>::quiet_NaN();

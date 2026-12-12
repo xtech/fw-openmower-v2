@@ -29,7 +29,9 @@ void PowerService::SetDriver(ChargerDriver* charger_driver) {
 }
 
 bool PowerService::OnStart() {
+  xbot::service::Lock lk{&mtx_};
   charger_configured_ = false;
+  battery_percent_valid_ = false;
   if (DangerouslyOverrideHardwareChargeCurrentLimit.valid && DangerouslyOverrideHardwareChargeCurrentLimit.value) {
     ULOG_ARG_WARNING(
         &service_id_,
@@ -52,7 +54,8 @@ void PowerService::service_tick_() {
   SendChargeVoltage(adapter_volts_);
   SendChargeCurrent(charge_current_);
   SendChargerEnabled(true);
-  SendBatteryPercentage(battery_percent_);
+  // The panel retains the last estimate. Send NaN to let ROS use an independent voltage during recovery.
+  SendBatteryPercentage(battery_percent_valid_ ? battery_percent_ : std::numeric_limits<float>::quiet_NaN());
   SendChargerInputCurrent(adapter_current_);
 
   // ADC values
@@ -72,11 +75,11 @@ void PowerService::driver_tick_() {
   }
 }
 
-void PowerService::update_battery_percent_() {
-  if (robot == nullptr) return;
+bool PowerService::update_battery_percent_() {
+  if (robot == nullptr) return false;
 
   // Keep the last percentage when the ADC has no usable measurement.
-  if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return;
+  if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return false;
 
   // Full = the recharge threshold of the charger: a pack that falls below it is what the charger
   // itself calls "not full any more" and starts a new cycle, so it is the honest 100 % for a voltage
@@ -95,12 +98,13 @@ void PowerService::update_battery_percent_() {
       BatteryEmptyVoltage.valid ? BatteryEmptyVoltage.value : robot->Power_GetDefaultBatteryEmptyVoltage();
 
   // Nothing plausible to divide by: keep the last value instead of publishing nonsense.
-  if (!std::isfinite(full) || !std::isfinite(empty) || full <= empty) return;
+  if (!std::isfinite(full) || !std::isfinite(empty) || full <= empty) return false;
 
   // The bar and the "battery low" lamp only cover empty..full, so clamp there. Below empty is a real
   // 0 %, not "unknown" - negative only means "not measured yet".
   const float percent = (battery_volts_ - empty) / (full - empty);
   battery_percent_ = etl::max(0.0f, etl::min(1.0f, percent));
+  return true;
 }
 
 void PowerService::read_adc_() {
@@ -252,7 +256,7 @@ void PowerService::update_charger_() {
         // Publish voltage and percentage from the same poll, under the same lock. A failed
         // read or charger re-init must never rescale the previous sample with different limits.
         battery_volts_ = sample;
-        update_battery_percent_();
+        battery_percent_valid_ = update_battery_percent_();
       } else {
         ULOG_ARG_WARNING(&service_id_, "Error Reading Battery Voltage");
       }
@@ -275,6 +279,7 @@ void PowerService::update_charger_() {
     charger_status_ = charger_->getChargerStatus();
 
     if (!success || charger_status_ == CHARGER_STATUS::COMMS_ERROR) {
+      battery_percent_valid_ = false;
       // Error during comms or watchdog timer expired.
       //
       // A re-init resets the charger IC and rewrites all of its registers
