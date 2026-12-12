@@ -129,6 +129,7 @@ class YFCoverUI : public InputDriver {
   bool OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key, lwjson_stream_type_t type,
                           Input& input) override;
   bool OnStart() override;
+  void OnStop() override;
 
  private:
   uint8_t hall_mux_value_ = 0;  ///< 0=OM-XHST's or robot-adaptor plug, 1=OEM IDC
@@ -140,9 +141,14 @@ class YFCoverUI : public InputDriver {
   UARTDriver* uart_ = nullptr;
   UARTConfigEx uart_config_{};
 
-  etl::atomic<bool> ui_available_{false};    ///< true while the panel is currently responding
-  etl::atomic<bool> ui_present_{false};      ///< latched: true once the panel has responded at least once
-  etl::atomic<uint8_t> emergency_state_{0};  ///< Last emergency bitmask reported by the panel
+  etl::atomic<bool> ui_available_{false};  ///< true while the panel is currently responding
+  etl::atomic<bool> ui_present_{false};    ///< latched: true once the panel has responded at least once
+  // The UART keeps running while InputService rebuilds its bindings. Only traverse Inputs()
+  // between OnStart and OnStop. Emergency levels remain valid until the panel disconnects.
+  MUTEX_DECL(inputs_mutex_);
+  bool inputs_enabled_ = false;
+  uint8_t emergency_state_ = 0;  ///< Last emergency bitmask reported by the panel
+  bool emergency_received_ = false;
   etl::atomic<bool> rain_detected_{false};
   // Comms loop period. The protocols do their timing on top of this; a faster loop stays a one-line change here.
   static constexpr uint32_t LOOP_PERIOD_MS = 100;
@@ -238,6 +244,8 @@ class YFCoverUI : public InputDriver {
 
   /// Discard panel levels on both a failed handshake and an established link loss.
   void ClearPanelInputs();
+  /// Cancel active bindings under inputs_mutex_ without generating release gestures.
+  void CancelInputBindings();
 };
 
 }  // namespace xbot::driver::ui

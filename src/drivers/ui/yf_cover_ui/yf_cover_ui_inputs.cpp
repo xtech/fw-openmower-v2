@@ -25,6 +25,7 @@
 #include <json_stream.hpp>
 #include <services.hpp>
 #include <ulog_rate_limit.hpp>
+#include <xbot-service/Lock.hpp>
 
 #include "yf_cover_ui.hpp"
 #include "yf_cover_ui_debug.hpp"
@@ -165,6 +166,8 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const PanelButtonEvent ev
 
   // Only synthesize a press/release pair for complete OM gestures. Timestamp OEM edges as received.
   const bool complete = event == PanelButtonEvent::ShortPress || event == PanelButtonEvent::LongPress;
+  xbot::service::Lock lock(&inputs_mutex_);
+  if (!inputs_enabled_) return;
   const uint32_t predate = complete ? input_service.GetPressDelay(event == PanelButtonEvent::LongPress) : 0;
 
   // Inject the level into any registered Input configured as a button with matching button_id.
@@ -180,8 +183,10 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const PanelButtonEvent ev
 }
 
 void YFCoverUI::OnPanelEmergency(const uint8_t state) {
-  emergency_state_.store(state);
-  UpdateEmergencyInputs();
+  xbot::service::Lock lock(&inputs_mutex_);
+  emergency_state_ = state;
+  emergency_received_ = true;
+  if (inputs_enabled_) UpdateEmergencyInputs();
 }
 
 void YFCoverUI::OnPanelRain(const bool raining) {
@@ -189,7 +194,7 @@ void YFCoverUI::OnPanelRain(const bool raining) {
 }
 
 void YFCoverUI::UpdateEmergencyInputs() {
-  const uint8_t state = emergency_state_.load();
+  const uint8_t state = emergency_state_;
   for (auto& input : Inputs()) {
     if (input.yf_cover_ui.flags & (Input::YF_FLAG_HALL_MUX | Input::YF_FLAG_DEBUG | Input::YF_FLAG_LEGACY_PROTOCOL)) {
       continue;  // skip setup-only entries, they carry no channel
@@ -203,11 +208,24 @@ void YFCoverUI::UpdateEmergencyInputs() {
   }
 }
 
+void YFCoverUI::OnStop() {
+  xbot::service::Lock lock(&inputs_mutex_);
+  CancelInputBindings();
+  inputs_enabled_ = false;
+}
+
 void YFCoverUI::ClearPanelInputs() {
   // The OM panel can report sensors before its version reply. Only the live levels belong to
   // this session. Pending input emergencies and the EmergencyService latch have their own lifetime.
-  emergency_state_.store(0);
+  xbot::service::Lock lock(&inputs_mutex_);
+  emergency_received_ = false;
+  emergency_state_ = 0;
   rain_detected_.store(false);
+  CancelInputBindings();
+}
+
+void YFCoverUI::CancelInputBindings() {
+  if (!inputs_enabled_) return;
   for (Input& input : Inputs()) input.Cancel();
 }
 

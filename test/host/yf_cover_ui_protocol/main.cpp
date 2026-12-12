@@ -70,6 +70,7 @@ struct Panel {
     input.idx = 1;
     input.yf_cover_ui.channel = channel;
     driver.AddInput(&input);
+    assert(driver.OnStart());
   }
 
   // Run the real driver loop until it blocks for more UART input.
@@ -258,6 +259,51 @@ static void testLostLink() {
   assert(!panel.driver.IsAvailable());
 }
 
+static void testConfigReload() {
+  Panel panel;
+  panel.link();
+  input_service.RegisterInputDriver("yf_cover_ui", &panel.driver);
+  InputServiceBase& service = input_service;
+  auto configure = [&](std::string json) {
+    auto bytes = HeatshrinkEncode(reinterpret_cast<uint8_t*>(json.data()), json.size());
+    assert(service.OnRegisterInputConfigsChanged(bytes.data(), bytes.size()));
+    assert(service.OnStart());
+    input_service.OnInputsChangedEvent();
+  };
+  configure(R"({"yf_cover_ui":[{"channel":"button","button_id":"S1"}]})");
+  panel.step(100, s1(true));
+  service.OnStop();
+  input_service.OnInputsChangedEvent();
+  assert(service.active_inputs == 0);
+  assert(service.events == Events({Event::ACTIVE, Event::INACTIVE}));
+  service.events.clear();
+
+  // A press that began under the old binding must not trigger the new one.
+  configure(R"({"yf_cover_ui":[{"channel":"button","button_id":"S2"},{"channel":"button","button_id":"S1"}]})");
+  assert(service.active_inputs == 0);
+  panel.step(600, s1(false));
+  assert(service.events.empty());
+  panel.step(100, s1(true));
+  panel.step(100, s1(false));
+  assert(service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
+
+  service.OnStop();
+  service.events.clear();
+  panel.step(10, s1(true));
+  panel.delay(3100);
+  assert(service.events.empty());
+  panel.step(10, om({0xb4, 3}));
+  configure(R"({"yf_cover_ui":[{"channel":"stop1"}]})");
+  assert(service.active_inputs == 1);
+  service.OnStop();
+  input_service.OnInputsChangedEvent();
+  assert(service.active_inputs == 0);
+  assert(service.OnStart());
+  input_service.OnInputsChangedEvent();
+  assert(service.active_inputs == 1);
+  service.OnStop();
+}
+
 static Bytes nmea(const std::string& body) {
   uint8_t checksum = 0;
   for (auto c : body) checksum ^= c;
@@ -392,6 +438,7 @@ int main() {
   testOmButtonIds();
   testLegacyProtocolConfig();
   testGpsQuality();
+  testConfigReload();
   testLostLink();
   testSessionCleanup();
   testCancelOnTimeout();

@@ -27,6 +27,7 @@
 #include <cmath>
 #include <globals.hpp>
 #include <services.hpp>
+#include <xbot-service/Lock.hpp>
 
 namespace xbot::driver::ui {
 
@@ -148,6 +149,9 @@ bool YFCoverUI::OnStart() {
     palSetLineMode(HALL_MUX_LINE, PAL_MODE_OUTPUT_PUSHPULL);
     palWriteLine(HALL_MUX_LINE, hall_mux_value_);
   }
+  xbot::service::Lock lock(&inputs_mutex_);
+  inputs_enabled_ = true;
+  if (emergency_received_) UpdateEmergencyInputs();
   return true;
 }
 
