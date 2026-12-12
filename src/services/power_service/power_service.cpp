@@ -66,7 +66,6 @@ void PowerService::service_tick_() {
 void PowerService::driver_tick_() {
   update_charger_();
   read_adc_();
-  update_battery_percent_();
 
   if (charger_configured_ && power_management_callback_) {
     power_management_callback_();
@@ -74,22 +73,17 @@ void PowerService::driver_tick_() {
 }
 
 void PowerService::update_battery_percent_() {
-  xbot::service::Lock lk{&mtx_};
   if (robot == nullptr) return;
 
-  // No measurement yet (battery_volts_ is NaN until the charger answered once): keep the last value
-  // instead of publishing a fake "empty". NaN-safe on purpose, `NaN <= 0` is false.
+  // Keep the last percentage when the ADC has no usable measurement.
   if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return;
 
   // Full = the recharge threshold of the charger: a pack that falls below it is what the charger
   // itself calls "not full any more" and starts a new cycle, so it is the honest 100 % for a voltage
   // based state of charge. The charge-voltage set point can be a ceiling the pack never reaches
   // (the charger terminates on current).
-  float full = (charger_configured_ && charger_ != nullptr) ? charger_->getChargeVoltageTarget()
-                                                            : std::numeric_limits<float>::quiet_NaN();
-  const float recharge_fraction = (charger_configured_ && charger_ != nullptr)
-                                      ? charger_->getReChargeFraction()
-                                      : std::numeric_limits<float>::quiet_NaN();
+  float full = charger_->getChargeVoltageTarget();
+  const float recharge_fraction = charger_->getReChargeFraction();
   if (std::isfinite(full) && std::isfinite(recharge_fraction) && recharge_fraction > 0.5f) {
     full *= recharge_fraction;
   }
@@ -252,8 +246,14 @@ void PowerService::update_charger_() {
       success &= s;
     }
     {
-      bool s = charger_->readBatteryVoltage(battery_volts_);
-      if (!s) {
+      float sample;
+      const bool s = charger_->readBatteryVoltage(sample);
+      if (s) {
+        // Publish voltage and percentage from the same poll, under the same lock. A failed
+        // read or charger re-init must never rescale the previous sample with different limits.
+        battery_volts_ = sample;
+        update_battery_percent_();
+      } else {
         ULOG_ARG_WARNING(&service_id_, "Error Reading Battery Voltage");
       }
       success &= s;

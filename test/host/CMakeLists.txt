@@ -33,6 +33,7 @@ target_compile_definitions(yf_cover_ui_protocol PRIVATE LWJSON_IGNORE_USER_OPTS 
   HEATSHRINK_STATIC_WINDOW_BITS=9 HEATSHRINK_STATIC_LOOKAHEAD_BITS=5)
 add_test(NAME yf_cover_ui_protocol COMMAND yf_cover_ui_protocol)
 
-add_executable(power power/main.cpp ${root}/src/drivers/charger/bq_2576/bq_2576.cpp)
+add_executable(power power/main.cpp
+  ${root}/src/drivers/charger/bq_2576/bq_2576.cpp ${root}/src/services/power_service/power_service.cpp)
 target_include_directories(power BEFORE PRIVATE power/stubs)
 add_test(NAME power COMMAND power)

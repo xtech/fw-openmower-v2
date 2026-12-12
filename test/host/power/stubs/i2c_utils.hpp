@@ -19,4 +19,10 @@ inline int TransmitWithRecovery(I2CDriver* bus, uint8_t, const uint8_t* tx, size
   }
   return MSG_OK;
 }
+
+constexpr uint32_t kChargerFailTicksBeforeReinit = 3;
+inline void ReadBusLines(I2CDriver*, uint8_t* scl, uint8_t* sda) {
+  *scl = 1;
+  *sda = 1;
+}
 }  // namespace xbot::i2c

@@ -109,6 +109,7 @@ class PowerService : public PowerServiceBase {
   void driver_tick_();
   void update_charger_();
   void read_adc_();
+  /// Called with mtx_ held after a successful battery voltage read.
   void update_battery_percent_();
 
   ServiceSchedule tick_schedule_{*this, 1'000'000,
