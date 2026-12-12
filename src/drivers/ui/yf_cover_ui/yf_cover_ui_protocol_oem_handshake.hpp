@@ -33,12 +33,11 @@ namespace xbot::driver::ui {
 inline constexpr uint8_t OEM_CONFIG_MARKERS[] = {0x06, 0x03};
 inline constexpr size_t OEM_CONFIG_MARKER_COUNT = sizeof(OEM_CONFIG_MARKERS) / sizeof(OEM_CONFIG_MARKERS[0]);
 
-/// @brief What OnFrame() answered.
+/// @brief Reply prepared by OnFrame().
 struct OEMHandshakeResult {
   /// Bytes written to the reply buffer (0 = nothing to send). The PanelConfig step answers with one
   /// frame per known marker, so this can be more than one frame.
   size_t reply_len = 0;
-  bool completed = false;  ///< the handshake is finished, the link may be used
   bool restarted = false;  ///< the panel started over, the answers of the previous attempt are void
 };
 
@@ -57,22 +56,22 @@ class OEMHandshake {
   void Reset();
 
   /**
-   * @brief Answer a received frame if it is the next expected handshake step.
+   * @brief Prepare a reply only for the next expected handshake step.
    * @param frame    Complete, checksum verified frame.
    * @param len      Its length.
    * @param reply    Buffer of MAX_REPLY bytes, filled with the answer when there is one.
-   * @return what was answered, see OEMHandshakeResult.
+   * @return the proposed reply length and whether the panel restarted the handshake.
    */
   OEMHandshakeResult OnFrame(const uint8_t* frame, size_t len, uint8_t* reply);
 
-  /// @return true once the panel completed the handshake.
-  [[nodiscard]] bool Done() const {
-    return done_;
-  }
+  /// Advance only once the transport has sent the complete reply.
+  void ReplySent();
+
+  /// @return true once the final acknowledgment has been sent.
+  [[nodiscard]] bool Done() const;
 
  private:
-  uint8_t sent_mask_ = 0;  ///< bit per table entry already answered in this attempt
-  bool done_ = false;
+  uint8_t next_step_ = 0;
 };
 
 }  // namespace xbot::driver::ui

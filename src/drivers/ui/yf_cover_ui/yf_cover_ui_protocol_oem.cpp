@@ -119,7 +119,6 @@ void YFCoverUIOEMProtocol::Reset() {
   info_[0] = '\0';
   // The panel may have been swapped during the disconnect. Wait for its version again.
   model_ = nullptr;
-  model_reported_ = false;
   for (bool& pressed : last_buttons_) pressed = false;
   cycle_started_ = false;
   last_cycle_ticks_ = 0;
@@ -280,14 +279,12 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   }
 
   switch (frame_id) {
-    // Handshake frames are answered by TryHandshakeReply() below - they are no "unknown" frames.
+    // AnswerHandshake handles these in order and selects the model after the final version ACK.
     case OEMFrame::Ping:
     case OEMFrame::LinkStep1:
     case OEMFrame::LinkStep2:
-    case OEMFrame::PanelConfig: break;
-
-    // The panel reports its model / firmware string while handshaking.
-    case OEMFrame::Version: StoreInfo(payload + 2, payload_len - 2); break;
+    case OEMFrame::PanelConfig:
+    case OEMFrame::Version: break;
 
     // "the link is gone": the panel's complaint while we are silent.
     case OEMFrame::LostLink:
@@ -376,9 +373,12 @@ void YFCoverUIOEMProtocol::AnswerHandshake(const uint8_t* frame, size_t len) {
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawTx)) {
     LogFrame("TX", reply, result.reply_len);
   }
-  Send(reply, result.reply_len);
+  if (!Send(reply, result.reply_len)) return;  // A repeated request can retry this step.
 
-  if (result.completed) {
+  handshake_.ReplySent();
+  if (handshake_.Done()) {
+    // The last step acknowledges the panel's second version report.
+    StoreInfo(frame + 5, len - OEM_FRAME_OVERHEAD - 2);
     open_ = true;
     frame_pending_ = true;
     if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
@@ -397,14 +397,11 @@ void YFCoverUIOEMProtocol::StoreInfo(const uint8_t* payload, size_t len) {
 
   // The version string identifies the panel, so this also picks the LED/key layout to use.
   model_ = OEMPanelModelForVersion(info_);
-  if (!model_reported_) {
-    model_reported_ = true;
-    if (model_ != nullptr) {
-      ULOG_INFO("YFCoverUI OEM: panel model %s (\"%s\")", model_->name, info_);
-    } else {
-      // Without a known model, the driver skips LED and key traffic.
-      ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\"", info_);
-    }
+  if (model_ != nullptr) {
+    ULOG_INFO("YFCoverUI OEM: panel model %s (\"%s\")", model_->name, info_);
+  } else {
+    // Without a known model, the driver skips LED and key traffic.
+    ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\"", info_);
   }
 }
 

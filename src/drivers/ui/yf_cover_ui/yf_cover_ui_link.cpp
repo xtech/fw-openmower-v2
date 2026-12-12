@@ -147,13 +147,13 @@ void YFCoverUI::DebugFlush(const bool force) {
   debug_len_ = 0;
 }
 
-void YFCoverUI::SendRaw(const uint8_t* data, size_t len) {
-  if (uart_ == nullptr || len == 0) return;
+bool YFCoverUI::SendRaw(const uint8_t* data, size_t len) {
+  if (uart_ == nullptr || len == 0) return false;
   size_t sent = len;
   // Bounded on purpose: an infinite timeout would wedge the comms thread (and with it the RX drain
   // and the panel watchdog) if the UART TX ever stalls. 20 ms is far more than the ~3.5 ms a 40 byte
   // frame needs at 115200 baud.
-  uartSendFullTimeout(uart_, &sent, const_cast<uint8_t*>(data), TIME_MS2I(20));
+  return uartSendFullTimeout(uart_, &sent, data, TIME_MS2I(20)) == MSG_OK && sent == len;
 }
 
 }  // namespace xbot::driver::ui

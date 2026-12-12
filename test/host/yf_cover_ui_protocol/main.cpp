@@ -55,6 +55,10 @@ static Bytes s1(bool pressed) {
   return oem(0x5062, keys);
 }
 
+static Bytes versionReport(const std::string& version) {
+  return oem(0xfffb, Bytes(version.begin(), version.end()));
+}
+
 struct Panel {
   UARTDriver uart{};
   YFCoverUI driver;
@@ -109,7 +113,7 @@ struct Panel {
 
   void handshake(const std::string& version, uint8_t marker) {
     uart.sent.clear();
-    const auto report = oem(0xfffb, Bytes(version.begin(), version.end()));
+    const auto report = versionReport(version);
     for (const auto& frame : {oem(0x4001, {0}), oem(0xffff), oem(0xfffe), oem(0xfffd, {marker}), report, report})
       step(100, frame);
     assert(uart.sent.at(0) == oem(0xffff));
@@ -158,6 +162,50 @@ static void testPanelHandshake() {
   panel.delay(3100);
   assert(!panel.driver.IsAvailable());
   panel.link(true);
+}
+
+static void testHandshakeOrder() {
+  Panel panel;
+  const auto report = versionReport("RM EC4_V1.00_2020(210629)");
+  for (const auto& frame : {report, report, oem(0xffff), oem(0xfffe), oem(0xfffd, {6})}) panel.step(10, frame);
+  assert(panel.uart.sent.empty() && !panel.driver.IsAvailable());
+
+  const auto ping = oem(0x4001, {0});
+  for (const auto& frame : {ping, oem(0xffff), ping, oem(0xfffe), oem(0xfffd, {6}), report, report})
+    panel.step(10, frame);
+  assert(panel.uart.sent == std::vector<Bytes>({oem(0xffff), oem(0xfffe), oem(0xffff)}));
+  assert(!panel.driver.IsAvailable());
+  for (const auto& frame : {oem(0xffff), oem(0xfffe), oem(0xfffd, {6}), report, report}) panel.step(10, frame);
+  assert(panel.driver.IsAvailable());
+  panel.uart.sent.clear();
+  panel.step(100, versionReport("RM ECOW_V1.01_2019(201127)"));
+  assert(OEMFrameIdFrom(panel.uart.sent.at(0).data() + 3) == 0x508e);  // Still the linked C500A.
+}
+
+static void testHandshakeRetry() {
+  const auto report = versionReport("RM EC4_V1.00_2020(210629)");
+  for (bool timeout : {false, true}) {
+    Panel panel;
+    panel.step(10, oem(0x4001, {0}));
+    panel.uart.send_result = MSG_TIMEOUT;
+    panel.step(10, oem(0xffff));
+    panel.uart.send_result = MSG_OK;
+    panel.step(10, oem(0xfffe));  // Failed link step must still be pending.
+    assert(panel.uart.sent.size() == 2);
+    for (const auto& frame : {oem(0xffff), oem(0xfffe), oem(0xfffd, {6}), report}) panel.step(10, frame);
+    panel.uart.sent.clear();
+    if (timeout)
+      panel.uart.send_result = MSG_TIMEOUT;
+    else
+      panel.uart.send_limit = 5;  // A short write also fails, even with MSG_OK.
+    panel.step(10, report);
+    assert(!panel.driver.IsAvailable() && panel.uart.sent.size() == 1);
+    panel.uart.send_result = MSG_OK;
+    panel.uart.send_limit = SIZE_MAX;
+    panel.step(10, report);
+    assert(panel.uart.sent.at(1) == oem(0x0000));
+    assert(panel.driver.IsAvailable());
+  }
 }
 
 static void testPressTiming() {
@@ -488,6 +536,8 @@ static void testLegacyProtocolConfig() {
 }
 
 int main() {
+  testHandshakeOrder();
+  testHandshakeRetry();
   testModelRequiresVersion();
   testOmButtonIds();
   testLegacyProtocolConfig();

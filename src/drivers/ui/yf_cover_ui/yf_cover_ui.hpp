@@ -218,8 +218,8 @@ class YFCoverUI : public InputDriver {
   YFCoverUIStatus BuildStatus() const;
   /** @brief Pass freshly received bytes to the active protocol implementation. */
   void FeedRx(const volatile uint8_t* data, size_t len);
-  /** @brief UART sink the protocol implementations send their frames to. */
-  void SendRaw(const uint8_t* data, size_t len);
+  /** @return true if the UART transmitted the entire frame before the timeout. */
+  bool SendRaw(const uint8_t* data, size_t len);
 
   // ---- Diagnostics ----
   /**

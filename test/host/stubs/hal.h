@@ -7,6 +7,7 @@ constexpr int LINE_GPIO7 = 7;
 constexpr int PAL_MODE_OUTPUT_PUSHPULL = 0;
 constexpr int USART_CR1_CMIE = 1;
 constexpr int MSG_OK = 0;
+constexpr int MSG_TIMEOUT = -1;
 struct UARTDriver;
 struct UARTConfig {
   uint32_t speed, cr1;
@@ -26,6 +27,8 @@ struct UARTDriver {
   Dma* dmarx = &dma;
   uint8_t* rx{};
   size_t capacity{};
+  int send_result = MSG_OK;
+  size_t send_limit = SIZE_MAX;
   std::vector<std::vector<uint8_t>> sent;
 };
 inline int uartStart(UARTDriver* u, UARTConfig* c) {
@@ -46,8 +49,9 @@ inline size_t uartStopReceiveI(UARTDriver* u) {
 }
 inline int uartSendFullTimeout(UARTDriver* u, size_t* n, const void* data, systime_t) {
   const auto* p = static_cast<const uint8_t*>(data);
+  if (*n > u->send_limit) *n = u->send_limit;
   u->sent.emplace_back(p, p + *n);
-  return MSG_OK;
+  return u->send_result;
 }
 inline void palSetLineMode(int, int) {
 }

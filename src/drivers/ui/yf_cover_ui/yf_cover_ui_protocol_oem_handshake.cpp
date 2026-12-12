@@ -29,7 +29,12 @@ struct Step {
   uint16_t match_id;        ///< if != 0: match any frame with this id (models differ in length)
   const uint8_t* response;  ///< nullptr = the PanelConfig reply (kConfigReply, one frame per marker)
   uint8_t response_len;
-  bool completes;  ///< this answer ends the handshake
+
+  bool Matches(const uint8_t* frame, size_t len) const {
+    // PanelConfig and version are matched by ID. Their lengths and payloads differ per model.
+    if (match_id != 0) return len >= OEM_FRAME_OVERHEAD + 2 && OEMFrameIdFrom(frame + 3) == match_id;
+    return len == expected_len && memcmp(frame, expected, len) == 0;
+  }
 };
 
 // The fixed frames of the handshake. Only id and payload are written down here - sync bytes,
@@ -60,65 +65,53 @@ struct ConfigReply {
 constexpr ConfigReply kConfigReply{};
 
 constexpr Step kHandshake[] = {
-    {kPing.data, kPing.size(), 0, kLink1.data, kLink1.size(), false},
-    // Link1 and Link2 are answered by echoing them, so expected and response are the same frame.
-    {kLink1.data, kLink1.size(), 0, kLink2.data, kLink2.size(), false},
+    {kPing.data, kPing.size(), 0, kLink1.data, kLink1.size()},
+    // The panel echoes Link1 and Link2. Each echo prompts the next mainboard frame.
+    {kLink1.data, kLink1.size(), 0, kLink2.data, kLink2.size()},
     // The PanelConfig reply is the only one that is not a single frame: it carries one candidate per
     // known marker, and the panel picks the one it expects.
-    {kLink2.data, kLink2.size(), 0, nullptr, 0, false},
+    {kLink2.data, kLink2.size(), 0, nullptr, 0},
     // PanelConfig and version are matched by id: their length byte and payload differ per model.
-    {nullptr, 0, OEMWireIdOf(OEMFrame::PanelConfig), kVersion.data, kVersion.size(), false},
-    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kVersion.data, kVersion.size(), false},
-    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kDone.data, kDone.size(), true},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::PanelConfig), kVersion.data, kVersion.size()},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kVersion.data, kVersion.size()},
+    {nullptr, 0, OEMWireIdOf(OEMFrame::Version), kDone.data, kDone.size()},
 };
 constexpr size_t kHandshakeSteps = sizeof(kHandshake) / sizeof(kHandshake[0]);
-static_assert(kHandshakeSteps <= 8, "sent_mask_ is a uint8_t");
 
 }  // namespace
 
 void OEMHandshake::Reset() {
-  sent_mask_ = 0;
-  done_ = false;
+  next_step_ = 0;
+}
+
+void OEMHandshake::ReplySent() {
+  if (!Done()) ++next_step_;
+}
+
+bool OEMHandshake::Done() const {
+  return next_step_ == kHandshakeSteps;
 }
 
 OEMHandshakeResult OEMHandshake::OnFrame(const uint8_t* frame, size_t len, uint8_t* reply) {
   OEMHandshakeResult result;
 
-  for (size_t i = 0; i < kHandshakeSteps; i++) {
-    const Step& step = kHandshake[i];
-    if (step.match_id != 0) {
-      // Matched by id only, so the model specific length byte and payload do not matter.
-      if (len < 5 || OEMFrameIdFrom(frame + 3) != step.match_id) continue;
-    } else {
-      if (len != step.expected_len || memcmp(frame, step.expected, step.expected_len) != 0) continue;
-    }
+  if (Done()) return result;
 
-    // The panel restarts its handshake whenever an answer did not arrive in time (or was not
-    // accepted), so a repeated first frame means "new attempt": forget the answers of the previous
-    // one.
-    if (i == 0 && sent_mask_ != 0) {
-      sent_mask_ = 0;
-      done_ = false;  // a restart means the link has to be established again
-      result.restarted = true;
-    }
-    if (sent_mask_ & (1U << i)) continue;  // already answered in this attempt, try the next step
+  // The panel starts over with a ping if a reply was late or rejected.
+  if (next_step_ != 0 && kHandshake[0].Matches(frame, len)) {
+    Reset();
+    result.restarted = true;
+  }
 
-    sent_mask_ |= static_cast<uint8_t>(1U << i);
-
-    if (step.response != nullptr) {
-      memcpy(reply, step.response, step.response_len);
-      result.reply_len = step.response_len;
-    } else {
-      // PanelConfig: one frame per known marker, the panel takes the one it expects.
-      memcpy(reply, kConfigReply.data, kConfigReply.len);
-      result.reply_len = kConfigReply.len;
-    }
-
-    if (step.completes) {
-      done_ = true;
-      result.completed = true;
-    }
-    return result;
+  const Step& step = kHandshake[next_step_];
+  if (!step.Matches(frame, len)) return result;
+  if (step.response != nullptr) {
+    memcpy(reply, step.response, step.response_len);
+    result.reply_len = step.response_len;
+  } else {
+    // PanelConfig: one frame per known marker, the panel takes the one it expects.
+    memcpy(reply, kConfigReply.data, kConfigReply.len);
+    result.reply_len = kConfigReply.len;
   }
 
   return result;

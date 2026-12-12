@@ -85,8 +85,8 @@ inline bool Elapsed(const uint32_t now_ticks, const uint32_t since_ticks, const 
  */
 class YFCoverUIProtocolBase {
  public:
-  /** @brief Sink for bytes that have to go out on the panel UART. */
-  using TxFn = etl::delegate<void(const uint8_t* data, size_t len)>;
+  /** @brief The UART sink returns true only after transmitting the complete buffer. */
+  using TxFn = etl::delegate<bool(const uint8_t* data, size_t len)>;
 
   /** @brief Panel events, handled by the driver (input injection). */
   struct Events {
@@ -205,8 +205,8 @@ class YFCoverUIProtocolBase {
   }
 
   /** @brief Hand bytes to the driver's UART sink. */
-  void Send(const void* data, size_t len) const {
-    if (tx_) tx_(static_cast<const uint8_t*>(data), len);
+  bool Send(const void* data, size_t len) const {
+    return tx_ && tx_(static_cast<const uint8_t*>(data), len);
   }
 
   TxFn tx_{};
