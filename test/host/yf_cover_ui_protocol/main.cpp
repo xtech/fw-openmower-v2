@@ -362,6 +362,19 @@ static void testGpsQuality() {
       assert(gpsBar() == unknown);
       receive(accuracy);
       assert(gpsBar() == half);
+
+      const auto float_pos = nmea("GPGGA,123519,4807.038,N,01131.000,E,5,08,0.9,545.4,M,46.9,M,,");
+      receive(float_pos);
+      assert(gpsBar() == unknown);
+      receive(accuracy);
+      assert(gpsBar() == Bytes(4, 0x20));
+      receive(pos);
+      receive(fix);
+      assert(gpsBar() == unknown);
+      receive(accuracy);
+      receive(pos);  // Same RTK stage keeps the latest accuracy.
+      assert(gpsBar() == half);
+
       ticks += TIME_MS2I(3000);
       receive(pos);
       receive(fix);

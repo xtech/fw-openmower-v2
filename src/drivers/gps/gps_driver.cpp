@@ -16,6 +16,10 @@ void GpsDriver::UpdateFixQuality(QualityUpdate update) {
   const auto now = chVTGetSystemTimeX();
   if (update == QualityUpdate::Solution || update == QualityUpdate::Position) {
     position_ticks_ = now;
+    // GGA reports the RTK stage separately from GST accuracy.
+    if (update == QualityUpdate::Position && quality_.rtk != gps_state_.rtk_type) {
+      quality_.horizontal_accuracy_m = -1.0f;
+    }
     quality_.rtk = gps_state_.rtk_type;
   }
   if (update == QualityUpdate::Solution || update == QualityUpdate::FixType) fix_ticks_ = now;
