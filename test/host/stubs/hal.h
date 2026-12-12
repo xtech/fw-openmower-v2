@@ -53,3 +53,13 @@ inline void palSetLineMode(int, int) {
 }
 inline void palWriteLine(int, int) {
 }
+
+using msg_t = int;
+struct I2CDriver {
+  uint8_t registers[256]{};
+  int failed_register = -1;
+};
+inline void i2cAcquireBus(I2CDriver*) {
+}
+inline void i2cReleaseBus(I2CDriver*) {
+}

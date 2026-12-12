@@ -59,3 +59,7 @@ inline eventmask_t chEvtGetAndClearEvents(eventmask_t) {
 inline eventmask_t chEvtWaitAnyTimeout(eventmask_t, systime_t) {
   return wait_hook();
 }
+#define TIME_I2MS(t) ((t) / 10U)
+inline void chThdSleep(systime_t interval) {
+  ticks += interval;
+}

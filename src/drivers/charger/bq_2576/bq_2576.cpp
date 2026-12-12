@@ -20,6 +20,9 @@ constexpr float RECHARGE_FRACTIONS[] = {0.930f, 0.943f, 0.952f, 0.976f};
 }  // namespace
 
 bool BQ2576::init() {
+  // A reset discards the previous configuration. A failed readback leaves that limit unknown.
+  charge_voltage_ = std::numeric_limits<float>::quiet_NaN();
+  recharge_fraction_ = std::numeric_limits<float>::quiet_NaN();
   uint8_t result = 0;
 
   bool readOk = readRegister(REG_PART_INFORMATION, result);
@@ -201,10 +204,9 @@ bool BQ2576::setChargingVoltage(float voltage_v) {
   uint16_t reg_val = static_cast<uint16_t>((vfb_mv - 1504.0f) / 2.0f);
   reg_val &= 0b11111;  // Mask [4:0]
 
-  // Cache the actual clamped voltage that the hardware will achieve
-  charge_voltage_ = vfb_mv / (1000.0f * vfb_ratio_);
-
-  return writeRegister16(REG_Charge_Voltage_Limit, reg_val);
+  if (!writeRegister16(REG_Charge_Voltage_Limit, reg_val)) return false;
+  charge_voltage_ = (1504.0f + 2.0f * reg_val) / (1000.0f * vfb_ratio_);
+  return true;
 }
 
 bool BQ2576::resetWatchdog() {
@@ -212,9 +214,12 @@ bool BQ2576::resetWatchdog() {
 }
 
 bool BQ2576::setReChargeVoltage(ReChargeVoltage recharge_voltage) {
-  charger_control_reg_ = (charger_control_reg_ & 0b00111111) | ((static_cast<uint8_t>(recharge_voltage) & 0x03) << 6);
-  recharge_fraction_ = RECHARGE_FRACTIONS[static_cast<uint8_t>(recharge_voltage) & 0x03];
-  return writeRegister8(REG_Charger_Control, charger_control_reg_);
+  const uint8_t index = static_cast<uint8_t>(recharge_voltage) & 0x03;
+  const uint8_t value = (charger_control_reg_ & 0b00111111) | (index << 6);
+  if (!writeRegister8(REG_Charger_Control, value)) return false;
+  charger_control_reg_ = value;
+  recharge_fraction_ = RECHARGE_FRACTIONS[index];
+  return true;
 }
 
 bool BQ2576::getChargerStatus(uint8_t& status1, uint8_t& status2, uint8_t& status3) {
