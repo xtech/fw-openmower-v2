@@ -117,9 +117,10 @@ class YFCoverUI : public InputDriver {
    *  - "channel": "button" → button channel; sets bit 7 in channel byte. Needs "button_id".
    *  - "button_id": <uint> or <string> → the button the panel reports, either as id (0–127) or as
    *               name from YFCoverUIButton ("clk", "s1", "s2", "lock", "ok", "mon" ... "sun"),
-   *               case insensitive. Both protocols use the same ids.
+   *               case insensitive. Numeric OM IDs match the IDs sent by the panel.
    *
    * Driver wide settings come as "id"/"value" pairs:
+   *  - "id":"protocol" is accepted for compatibility and has no effect on detection.
    *  - "id":"hall_mux", "value":"om"|"oem_idc" → hall sensor source on carrier boards with
    *                                              the OEM IDC plug (v1.2.0+).
    *  - "id":"debug", "value":<Debug mask>      → protocol debug output, see Debug in

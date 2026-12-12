@@ -40,6 +40,20 @@ The variant the firmware runs as is reported back to the high level through the 
 | Sabo         | `Sabo`         | MOWit 500F / JD Tango E5 | 7S3P (29.4V) | hw-openmower-sabo      | BQ2576  | BMS, CoverUI with LCD, dynamic power mgmt |
 | xBot         | `xBot`         | Reference / dev platform | 4S (16.8V)   | hw-xbot-mainboard      | BQ2579  | PWM motors, no mower service              |
 
+### YardForce CoverUI configuration
+
+The firmware detects OpenMower (OM) and stock YardForce (OEM) panels at startup and after a disconnect.
+If the UART stays silent for five seconds, the driver requests the OM firmware version.
+This lets passive C500 panels connect without a button press.
+
+Existing `yf_cover_ui` entries with `id: protocol` in `inputs.yaml` still load.
+The firmware ignores their value, so you can omit the entry in new configurations.
+Keep `hall_mux` matched to the physical wiring. Use `om` for the robot adapter or `oem_idc` for
+the 16-pin IDC connector on carrier boards v1.2.0 and later.
+
+On the stock SA 9B/11L panel, use `H4`, `H6`, `H8` and `H10` for the four duration buttons.
+On OM panels, numeric `button_id` values match the IDs sent by the panel.
+
 ## Prerequisites
 
 - **arm-none-eabi-gcc** -- GNU Arm Embedded Toolchain

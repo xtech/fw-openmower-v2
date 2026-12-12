@@ -46,14 +46,11 @@
 
 namespace xbot::driver::ui {
 
-// ---- Protocol selection (input config key "protocol") ----
-
 /**
  * @brief Which panel family an implementation speaks.
  *
- * There is no protocol configuration: both implementations listen all the time and the family is
- * detected from the panel's own traffic (see YFCoverUIProtocolBase::HasSeenFrame()). The enum is
- * only used to tell the implementations apart in logs and comparisons.
+ * The first valid frame selects a family. Legacy protocol entries in the input configuration
+ * are accepted and ignored.
  */
 enum class YFCoverUIProtocol : uint8_t {
   OM = 0,   ///< OpenMower COBS based protocol (modded panels with OM firmware)

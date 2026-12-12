@@ -350,7 +350,41 @@ static void testGpsQuality() {
   }
 }
 
+static void testOmButtonIds() {
+  for (uint8_t id = 35; id <= 39; ++id) {
+    Panel panel;
+    lwjson_stream_parser_t json{};
+    strcpy(json.data.prim.buff, std::to_string(id).c_str());
+    assert(panel.driver.OnInputConfigValue(&json, "button_id", LWJSON_STREAM_TYPE_NUMBER, panel.input));
+    assert(YFCoverUIChannelButtonId(panel.input.yf_cover_ui.channel) == id);
+    panel.bind(panel.input.yf_cover_ui.channel);
+    panel.step(1, om({0xb3, id, 0, 0}));
+    assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
+  }
+  Panel volume;
+  volume.bind(0x80 | 8);
+  const auto before = sound_service.volume;
+  volume.step(1, om({0xb3, 8, 0, 0}));
+  assert(sound_service.volume == before + 5);
+  assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
+}
+
+static void testLegacyProtocolConfig() {
+  Panel panel;
+  InputService service(1);
+  service.RegisterInputDriver("yf_cover_ui", &panel.driver);
+  InputServiceBase& base = service;
+  std::string json = R"({"yf_cover_ui":[{"id":"protocol","value":"om"},{"id":"hall_mux","value":"oem_idc"}]})";
+  auto config = HeatshrinkEncode(reinterpret_cast<uint8_t*>(json.data()), json.size());
+  assert(base.OnRegisterInputConfigsChanged(config.data(), config.size()));
+  assert(base.OnStart());
+  panel.link();  // OM in an old config must not prevent OEM discovery.
+  base.OnStop();
+}
+
 int main() {
+  testOmButtonIds();
+  testLegacyProtocolConfig();
   testGpsQuality();
   testLostLink();
   testSessionCleanup();
