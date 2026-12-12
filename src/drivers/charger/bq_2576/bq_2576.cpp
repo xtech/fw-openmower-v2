@@ -75,11 +75,12 @@ bool BQ2576::init() {
   if (!readChargeVoltageTarget(charge_voltage_)) {
     ULOG_ERROR("Charger: Error reading Charge_Voltage_Limit");
   }
+
+  // The watchdog write restores the retained VRECHG bits. Read the threshold after that write.
+  resetWatchdog();
   if (!readReChargeFraction(recharge_fraction_)) {
     ULOG_ERROR("Charger: Error reading recharge threshold");
   }
-
-  resetWatchdog();
 
   return success;
 }

@@ -29,6 +29,11 @@ static void testCacheAfterReset() {
   bus.failed_register = -1;
   assert(charger.setReChargeVoltage(ChargerDriver::ReChargeVoltage::PERCENT_94_3));
   assert(charger.getReChargeFraction() == 0.943f);
+
+  // Reset defaults to 95.2%, then the watchdog write restores the retained 94.3% setting.
+  assert(charger.init());
+  assert((bus.registers[0x17] >> 6) == static_cast<uint8_t>(ChargerDriver::ReChargeVoltage::PERCENT_94_3));
+  assert(charger.getReChargeFraction() == 0.943f);
 }
 
 static void testBatteryRecovery() {
