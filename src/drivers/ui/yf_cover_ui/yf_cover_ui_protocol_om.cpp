@@ -32,6 +32,14 @@ namespace xbot::driver::ui {
 // ============================================================================
 
 void YFCoverUIOMProtocol::Reset() {
+  // A missed version reply closes an established link before the driver restarts detection.
+  // A failed probe or an intervening OEM session clears any pending recovery.
+  if (!open_ && panel_version_ && (topic_bitmask_ != Topic::Leds || ui_interval_ != DEFAULT_INTERVAL_MS)) {
+    previous_subscription_ = {panel_version_, topic_bitmask_, ui_interval_, chVTGetSystemTimeX()};
+  } else {
+    previous_subscription_ = {};
+  }
+  panel_version_ = 0;
   rx_len_ = 0;
   rx_discard_ = false;
   topic_bitmask_ = Topic::Leds;
@@ -57,7 +65,9 @@ void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now
   // the panel genuinely failed to answer.
   if (version_pending_ && Elapsed(now, version_request_ticks_, VERSION_TIMEOUT_MS)) {
     version_pending_ = false;
+    previous_subscription_ = {};
     open_ = false;
+    return;
   }
 
   // --- Periodic presence poll ---
@@ -97,7 +107,15 @@ void YFCoverUIOMProtocol::Tick(const YFCoverUIStatus& status, const uint32_t now
 // Protocol RX
 // ============================================================================
 
+void YFCoverUIOMProtocol::ExpirePreviousSubscription() {
+  if (previous_subscription_.version &&
+      Elapsed(chVTGetSystemTimeX(), previous_subscription_.lost_at, VERSION_POLL_MS + VERSION_TIMEOUT_MS)) {
+    previous_subscription_ = {};
+  }
+}
+
 void YFCoverUIOMProtocol::OnRx(const uint8_t* data, size_t len) {
+  ExpirePreviousSubscription();
   for (size_t i = 0; i < len; ++i) {
     const uint8_t b = data[i];
     if (b == 0x00) {
@@ -180,6 +198,13 @@ void YFCoverUIOMProtocol::HandleMessage(const uint8_t* buf, size_t len) {
 void YFCoverUIOMProtocol::HandleVersion(const msg_get_version* msg) {
   ULOG_DEBUG("YFCoverUI OM: version response, UI firmware v%u", msg->version);
   version_pending_ = false;  // reply received -> cancel the pending-timeout
+  panel_version_ = msg->version;
+  if (previous_subscription_.version && previous_subscription_.version == panel_version_) {
+    topic_bitmask_ = previous_subscription_.topics;
+    ui_interval_ = previous_subscription_.interval_ms;
+    subscription_dirty_ = true;
+  }
+  previous_subscription_ = {};
   // The panel reports major*100 + minor (FIRMWARE_VERSION 206 = 2.06), see its firmware.
   snprintf(info_, sizeof(info_), "OM %u.%02u", (unsigned)(msg->version / 100U), (unsigned)(msg->version % 100U));
   open_ = true;
@@ -205,6 +230,7 @@ void YFCoverUIOMProtocol::HandleRain(const msg_event_rain* msg) {
 }
 
 void YFCoverUIOMProtocol::HandleSubscribe(const msg_event_subscribe* msg) {
+  previous_subscription_ = {};  // An explicit subscription supersedes recovery, even before the version reply.
   ULOG_DEBUG("YFCoverUI OM: subscribe topics=0x%02X interval=%u ms", msg->topic_bitmask, msg->interval);
   if (msg->interval >= 100 && msg->interval <= 10000) {
     ui_interval_ = msg->interval;
@@ -250,6 +276,7 @@ void YFCoverUIOMProtocol::SendMessage(const void* msg, size_t size) {
 }
 
 void YFCoverUIOMProtocol::SendVersionRequest() {
+  ExpirePreviousSubscription();  // Also expire during UART silence, before the tick counter can wrap.
   msg_get_version msg{};
   msg.type = static_cast<uint8_t>(YFCoverUIFrame::GetVersion);
   msg.version = 0;

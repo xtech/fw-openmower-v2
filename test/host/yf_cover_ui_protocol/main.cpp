@@ -312,6 +312,67 @@ static void testQuietDiscovery() {
   assert(std::count(active.uart.sent.begin(), active.uart.sent.end(), request) == 0);
 }
 
+static void testOmSubscriptionRecovery() {
+  const auto version = om({0xb0, 0, 206, 0});
+  const auto poll = om({0xb0, 0, 0, 0});
+  auto loseReply = [&](Panel& panel) {
+    panel.step(10, version);
+    panel.step(10, om({0xb6, 7, 100, 0}));  // LEDs, LLStatus and HLState every 100 ms.
+    const auto updates = panel.uart.sent;
+    assert(updates.size() == 3);
+    panel.delay(5300);
+    assert(!panel.driver.IsAvailable());
+    panel.uart.sent.clear();
+    return updates;
+  };
+
+  Panel same;
+  ticks = UINT32_MAX - TIME_MS2I(6000);  // The tick counter wraps during discovery.
+  const auto updates = loseReply(same);
+  same.delay(5000);
+  assert(same.uart.sent == std::vector<Bytes>{poll});
+  same.uart.sent.clear();
+  same.step(10, version);
+  assert(same.driver.IsAvailable() && same.uart.sent == updates);
+  same.uart.sent.clear();
+  same.step(99);
+  assert(same.uart.sent.empty());
+  same.step(1);
+  assert(same.uart.sent == updates);
+
+  // A new firmware version or a second missed poll starts with the default LED topic.
+  for (bool same_version : {false, true}) {
+    Panel fresh;
+    loseReply(fresh);
+    fresh.delay(same_version ? 10000 : 5000);
+    fresh.uart.sent.clear();
+    fresh.step(10, same_version ? version : om({0xb0, 0, 200, 0}));
+    fresh.delay(499);
+    assert(fresh.uart.sent.empty());
+    fresh.step(1);
+    assert(fresh.uart.sent.size() == 1 && fresh.uart.sent.front().at(1) == 0xb2);
+    fresh.delay(999);
+    assert(fresh.uart.sent.size() == 1);
+  }
+
+  Panel changed;
+  loseReply(changed);
+  changed.step(10, om({0xb6, 4, 200, 0}));  // A fresh subscription takes precedence.
+  changed.uart.sent.clear();
+  changed.step(10, version);
+  changed.delay(190);
+  assert(changed.uart.sent.size() == 1 && changed.uart.sent.front().at(1) == 0x43);
+
+  Panel swapped;
+  loseReply(swapped);
+  swapped.link();
+  swapped.step(10, oem(0xfffa));
+  swapped.uart.sent.clear();
+  swapped.step(10, version);
+  swapped.delay(200);
+  assert(swapped.uart.sent.empty());  // An intervening OEM session discarded the OM subscription.
+}
+
 static void testCancelOnTimeout() {
   for (bool inverted : {false, true}) {
     Panel panel;
@@ -586,6 +647,7 @@ static void testLegacyProtocolConfig() {
 }
 
 int main() {
+  testOmSubscriptionRecovery();
   testKeyReplyLength();
   testInitialIdleLevel();
   testHandshakeOrder();

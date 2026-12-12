@@ -299,6 +299,7 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   void HandleEmergency(const msg_event_emergency* msg);
   void HandleRain(const msg_event_rain* msg);
   void HandleSubscribe(const msg_event_subscribe* msg);
+  void ExpirePreviousSubscription();
 
   // ---- Protocol TX ----
   void SendMessage(const void* msg, size_t size);
@@ -325,6 +326,17 @@ class YFCoverUIOMProtocol final : public YFCoverUIProtocolBase {
   uint8_t tx_buf_[TX_BUF_SIZE]{};
 
   // ---- State (comms thread only) ----
+  // OM has no serial number. Only a matching version within one discovery poll can
+  // resume the previous subscription. Version zero is the mainboard's request.
+  struct PreviousSubscription {
+    uint16_t version;
+    uint8_t topics;
+    uint16_t interval_ms;
+    uint32_t lost_at;
+  };
+  PreviousSubscription previous_subscription_{};
+  uint16_t panel_version_ = 0;
+
   uint8_t topic_bitmask_ = Topic::Leds;         ///< What the panel subscribed to
   uint16_t ui_interval_ = DEFAULT_INTERVAL_MS;  ///< Update interval requested by the panel
   uint8_t last_emergency_bitmask_ = 0;          ///< For an immediate ll_status on a change
