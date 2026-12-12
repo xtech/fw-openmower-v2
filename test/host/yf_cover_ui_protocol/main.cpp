@@ -107,20 +107,46 @@ struct Panel {
     if (ms) step(ms);
   }
 
-  void link(bool sa = false) {
+  void handshake(const std::string& version, uint8_t marker) {
     uart.sent.clear();
-    const std::string version = sa ? "RM ECOW_V1.01_2019(201127)" : "RM EC4_V1.00_2020(210629)";
     const auto report = oem(0xfffb, Bytes(version.begin(), version.end()));
-    for (const auto& frame :
-         {oem(0x4001, {0}), oem(0xffff), oem(0xfffe), oem(0xfffd, {uint8_t(sa ? 3 : 6)}), report, report})
+    for (const auto& frame : {oem(0x4001, {0}), oem(0xffff), oem(0xfffe), oem(0xfffd, {marker}), report, report})
       step(100, frame);
-    assert(driver.IsAvailable());
     assert(uart.sent.at(0) == oem(0xffff));
     assert(uart.sent.at(1) == oem(0xfffe));
     assert(uart.sent.at(5) == oem(0x0000));
+  }
+
+  void link(bool sa = false) {
+    handshake(sa ? "RM ECOW_V1.01_2019(201127)" : "RM EC4_V1.00_2020(210629)", sa ? 3 : 6);
+    assert(driver.IsAvailable());
     assert(OEMFrameIdFrom(uart.sent.at(6).data() + 3) == (sa ? 0x508b : 0x508e));
   }
 };
+
+static void testModelRequiresVersion() {
+  Panel panel;
+  panel.bind(0x80 | 4);
+  const auto sa_s1 = oem(0x503d, {1, 1, 1, 1, 0, 1, 1, 1});
+  const auto c500a_s1 = oem(0x5063, {1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
+  for (const auto& keys : {s1(true), c500a_s1, sa_s1}) panel.step(100, keys);
+  assert(!panel.driver.IsAvailable() && panel.uart.sent.empty());
+  assert(input_service.events.empty());
+
+  // An unknown panel may reuse any of the known key IDs.
+  panel.handshake("UNKNOWN", 6);
+  for (const auto& keys : {s1(true), c500a_s1, sa_s1}) panel.step(100, keys);
+  assert(panel.uart.sent.size() == 6);  // Only the handshake replies.
+  assert(input_service.events.empty());
+
+  panel.delay(3100);
+  panel.link(true);
+  panel.step(100, c500a_s1);
+  panel.step(100, oem(0x503d, {1, 1, 1, 1, 0}));  // Missing mapped keys.
+  assert(input_service.events.empty());
+  panel.step(100, sa_s1);
+  assert(input_service.events == Events{Event::ACTIVE});
+}
 
 static void testPanelHandshake() {
   Panel panel;
@@ -138,6 +164,7 @@ static void testPressTiming() {
   for (auto ms : {0, 1, 9, 10, 491, 499, 500, 501}) {
     Panel panel;
     panel.bind(0x80 | 4);
+    panel.link();
     panel.step(1, s1(true));
     panel.step(ms, s1(false));
     Events expected{Event::ACTIVE, Event::INACTIVE};
@@ -193,6 +220,7 @@ static void testCancelOnTimeout() {
     Panel panel;
     panel.bind(0x80 | 4);
     panel.input.invert = inverted;
+    panel.link();
     input_service.DebounceTime.value = 0;
     panel.step(1, s1(true));
     if (inverted) panel.step(100, s1(false));
@@ -460,6 +488,7 @@ static void testLegacyProtocolConfig() {
 }
 
 int main() {
+  testModelRequiresVersion();
   testOmButtonIds();
   testLegacyProtocolConfig();
   testGpsQuality();

@@ -54,8 +54,8 @@
  * ---------------------------------------------------------------------------------------------
  *
  * The panel drives it, the mainboard answers. Each expected frame is answered at most once per
- * attempt; the handshake ends with our version ack. Receiving a key frame (50 62/50 63) means the
- * panel already finished its handshake earlier.
+ * attempt. The handshake ends with our version ack. Only a recognized version enables LED and
+ * key traffic because different panel models can share key frame IDs.
  *
  *   panel                                    mainboard
  *   55 AA 03 40 01 00 43                  -> 55 AA 02 FF FF FF
@@ -139,10 +139,6 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   void BuildLedCodes(const YFCoverUIStatus& status);
   /** @brief Report button level changes from a key frame (events or polled states). */
   void DecodeButtons(const uint8_t* states, size_t len, bool from_events);
-  /** @return true if @p id is the key state or key event frame of the current model. */
-  [[nodiscard]] bool IsKeyFrame(uint16_t id, bool& from_events);
-  /** @brief Poll the key states of the current model (all known models while it is unknown). */
-  void SendKeyRequest();
   /** @brief Send a payload-less frame with the given id. */
   void SendFrameWithId(uint16_t id);
 

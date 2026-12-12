@@ -117,8 +117,7 @@ void YFCoverUIOEMProtocol::Reset() {
   frame_pending_ = false;
   last_frame_ticks_ = 0;
   info_[0] = '\0';
-  // Forget the model as well: after a link loss the panel may have been swapped, and the key frames of
-  // the known models identify it again (see IsKeyFrame) - no version frame required.
+  // The panel may have been swapped during the disconnect. Wait for its version again.
   model_ = nullptr;
   model_reported_ = false;
   for (bool& pressed : last_buttons_) pressed = false;
@@ -142,17 +141,7 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now) {
 
   // The mainboard only talks to a panel that finished its handshake, and only if its model is
   // known: LED and key frames are model specific.
-  if (!open_) return;
-  // A model we could not identify (no version frame, e.g. the panel was already linked when we
-  // started): keep polling the key frames of every known model, the answer identifies the panel.
-  if (model_ == nullptr) {
-    if (!model_reported_) {
-      model_reported_ = true;
-      ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\", LEDs stay off until it is identified", info_);
-    }
-    SendKeyRequest();
-    return;
-  }
+  if (!open_ || model_ == nullptr) return;
 
   if (!cycle_started_) {
     cycle_started_ = true;
@@ -164,17 +153,8 @@ void YFCoverUIOEMProtocol::Tick(const YFCoverUIStatus& status, uint32_t now) {
   BuildLedCodes(status);
   SendLedFrame(led_codes_);
 
-  SendKeyRequest();
+  SendFrameWithId(model_->key_request_id);
   if ((cycle_count_++ & 1U) == 0U) Send(kStatusFrame.data, kStatusFrame.size());
-}
-
-void YFCoverUIOEMProtocol::SendKeyRequest() {
-  if (model_ != nullptr) {
-    SendFrameWithId(model_->key_request_id);
-    return;
-  }
-  // Model unknown: ask every known model, a panel that understands one of them answers it.
-  for (const OEMPanelModel& model : OEM_MODELS) SendFrameWithId(model.key_request_id);
 }
 
 void YFCoverUIOEMProtocol::SendFrameWithId(const uint16_t id) {
@@ -277,16 +257,11 @@ void YFCoverUIOEMProtocol::LogFrame(const char* direction, const uint8_t* data, 
 }
 
 void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
-  // A complete, checksum verified frame: this is an OEM panel (see HasSeenFrame()).
+  // The parser checked that the frame has a two-byte ID and a valid checksum.
   MarkFrameSeen();
 
   const uint8_t* payload = frame + 3;
   const size_t payload_len = len - 4U;
-  if (payload_len < 2) {
-    if (!handshake_.Done()) AnswerHandshake(frame, len);
-    return;
-  }
-
   const uint16_t wire_id = OEMFrameIdFrom(payload);
   const OEMFrame frame_id = OEMFrameFrom(wire_id);
 
@@ -295,21 +270,12 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
     LogFrame("RX", frame, len);
   }
 
-  // Key frames are model specific (see OEMPanelModel), so they are checked before the switch.
-  // They also mean the panel has finished its handshake (now or in an earlier attempt).
-  bool key_from_events = false;
-  if (IsKeyFrame(wire_id, key_from_events)) {
+  // Other panels can reuse these IDs. Match only against the selected layout.
+  if (open_ && model_ && wire_id != 0 && (wire_id == model_->key_answer_id || wire_id == model_->key_event_id)) {
+    // A poll has the same ID as its reply. Require all mapped keys before updating any of them.
+    if (payload_len - 2 < model_->key_count) return;
     frame_pending_ = true;
-    // A key frame proves that the panel finished its handshake earlier - but only take that
-    // shortcut when no handshake is in progress: a panel that answers our key polls while it is
-    // restarting its own handshake would otherwise mark the half done handshake as complete, and the
-    // panel would never be sent its LED enable (the PanelConfig frame) again.
-    if (!handshake_.Done() && !handshake_.InProgress()) {
-      handshake_.MarkDone();
-      open_ = true;
-      if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake already done (key frame received)");
-    }
-    DecodeButtons(payload + 2, payload_len - 2, key_from_events);
+    DecodeButtons(payload + 2, payload_len - 2, wire_id == model_->key_event_id);
     return;
   }
 
@@ -353,33 +319,6 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   // driver restarts the detection, which answers the next ping with a fresh handshake.
 
   if (!handshake_.Done()) AnswerHandshake(frame, len);
-}
-
-bool YFCoverUIOEMProtocol::IsKeyFrame(const uint16_t id, bool& from_events) {
-  if (model_ == nullptr) {
-    // No version frame seen (e.g. the panel was already linked when we started): the key frame id
-    // tells us the model, because it differs between the panels.
-    if (id == 0) return false;
-    for (const OEMPanelModel& model : OEM_MODELS) {
-      if ((model.key_answer_id != 0 && id == model.key_answer_id) ||
-          (model.key_event_id != 0 && id == model.key_event_id)) {
-        model_ = &model;
-        model_reported_ = true;
-        ULOG_INFO("YFCoverUI OEM: panel model %s (from key frame 0x%04X)", model.name, (unsigned)id);
-        break;
-      }
-    }
-    if (model_ == nullptr) return false;
-  }
-  if (model_->key_answer_id != 0 && id == model_->key_answer_id) {
-    from_events = false;
-    return true;
-  }
-  if (model_->key_event_id != 0 && id == model_->key_event_id) {
-    from_events = true;
-    return true;
-  }
-  return false;
 }
 
 void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len) {
@@ -463,7 +402,7 @@ void YFCoverUIOEMProtocol::StoreInfo(const uint8_t* payload, size_t len) {
     if (model_ != nullptr) {
       ULOG_INFO("YFCoverUI OEM: panel model %s (\"%s\")", model_->name, info_);
     } else {
-      // Reported again by Tick(); without a model there is no LED or key traffic.
+      // Without a known model, the driver skips LED and key traffic.
       ULOG_WARNING("YFCoverUI OEM: unknown panel model \"%s\"", info_);
     }
   }

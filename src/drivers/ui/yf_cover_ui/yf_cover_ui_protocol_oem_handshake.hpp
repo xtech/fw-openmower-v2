@@ -57,16 +57,6 @@ class OEMHandshake {
   void Reset();
 
   /**
-   * @brief Mark the handshake as done although the table never reached its last step.
-   *
-   * Used when the panel proves it is linked in another way (it answers key polls), which happens
-   * when we start while an already linked panel is running.
-   */
-  void MarkDone() {
-    done_ = true;
-  }
-
-  /**
    * @brief Answer a received frame if it is the next expected handshake step.
    * @param frame    Complete, checksum verified frame.
    * @param len      Its length.
@@ -78,11 +68,6 @@ class OEMHandshake {
   /// @return true once the panel completed the handshake.
   [[nodiscard]] bool Done() const {
     return done_;
-  }
-
-  /// @return true while an attempt is running (some steps are already answered).
-  [[nodiscard]] bool InProgress() const {
-    return sent_mask_ != 0;
   }
 
  private:

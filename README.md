@@ -43,6 +43,7 @@ The variant the firmware runs as is reported back to the high level through the 
 ### YardForce CoverUI configuration
 
 The firmware detects OpenMower (OM) and stock YardForce (OEM) panels at startup and after a disconnect.
+OEM buttons and LEDs require a recognized panel version from the handshake.
 If the UART stays silent for five seconds, the driver requests the OM firmware version.
 This lets passive C500 panels connect without a button press.
 
