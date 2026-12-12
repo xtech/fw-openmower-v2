@@ -151,10 +151,10 @@ bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key,
   return false;
 }
 
-void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const uint8_t press_duration) {
+void YFCoverUI::OnPanelButton(const uint8_t button_id, const PanelButtonEvent event) {
   const auto button = static_cast<YFCoverUIButton>(button_id);
-  ULOG_DEBUG("YFCoverUI: button %s %s (duration %u)", YFCoverUIButtonToString(button), pressed ? "pressed" : "released",
-             press_duration);
+  const bool pressed = event != PanelButtonEvent::Released;
+  ULOG_DEBUG("YFCoverUI: button %s event %u", YFCoverUIButtonToString(button), static_cast<unsigned>(event));
 
   // Volume keys of the graphical panels step the low-level master volume on the press edge (the low
   // level owns it, see SoundService). They are still forwarded to the input pipeline below.
@@ -163,10 +163,9 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const
     AdjustVolume((button == BUTTON_VOLUME_UP) ? 1 : -1);
   }
 
-  // Panels that report levels (OEM) let the input service measure the press duration itself. Panels
-  // that report a press together with its hold count (OM) only send one event, so the press edge is
-  // pre-dated - otherwise a long press would look like an instant tap.
-  const uint32_t predate = pressed ? input_service.GetPressDelay(press_duration >= 1) : 0;
+  // Only synthesize a press/release pair for complete OM gestures. Timestamp OEM edges as received.
+  const bool complete = event == PanelButtonEvent::ShortPress || event == PanelButtonEvent::LongPress;
+  const uint32_t predate = complete ? input_service.GetPressDelay(event == PanelButtonEvent::LongPress) : 0;
 
   // Inject the level into any registered Input configured as a button with matching button_id.
   // Button inputs are identified by bit 7 of channel being set (BUTTON_FLAG).
@@ -175,6 +174,7 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const bool pressed, const
     if (YFCoverUIChannelIsButton(input.yf_cover_ui.channel) &&
         YFCoverUIChannelButtonId(input.yf_cover_ui.channel) == button_id) {
       input.Update(pressed, predate);
+      if (complete) input.Update(false);
     }
   }
 }

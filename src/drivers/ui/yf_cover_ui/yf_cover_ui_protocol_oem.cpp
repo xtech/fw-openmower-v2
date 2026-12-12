@@ -416,7 +416,7 @@ void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, cons
                 (unsigned)states[pos], pressed ? "pressed" : "released");
     }
     if (id != YFCoverUIButton::NONE && events_.button) {
-      events_.button(static_cast<uint8_t>(id), pressed, 0);
+      events_.button(static_cast<uint8_t>(id), pressed ? PanelButtonEvent::Pressed : PanelButtonEvent::Released);
     }
   }
 }

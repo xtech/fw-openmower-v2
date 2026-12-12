@@ -60,6 +60,9 @@ enum class YFCoverUIProtocol : uint8_t {
   OEM = 1,  ///< YardForce OEM protocol (stock panels)
 };
 
+/// OEM reports levels. OM reports a complete press with its duration already classified.
+enum class PanelButtonEvent : uint8_t { Pressed, Released, ShortPress, LongPress };
+
 /**
  * @brief Wrap safe "at least @p interval_ms elapsed since @p since_ticks".
  *
@@ -90,16 +93,7 @@ class YFCoverUIProtocolBase {
 
   /** @brief Panel events, handled by the driver (input injection). */
   struct Events {
-    /**
-     * @brief A panel button changed its level.
-     *
-     * @param button_id       logical button id of the panel
-     * @param pressed         true on a press edge, false on a release
-     * @param press_duration  hold count as reported by the panel, 0 for panels that only report
-     *                        levels (OEM). It is used to pre-date the press edge so that the input
-     *                        service classifies a long press correctly.
-     */
-    etl::delegate<void(uint8_t button_id, bool pressed, uint8_t press_duration)> button;
+    etl::delegate<void(uint8_t button_id, PanelButtonEvent event)> button;
     etl::delegate<void(uint8_t emergency_state)> emergency;
     etl::delegate<void(bool raining)> rain;
   };

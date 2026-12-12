@@ -125,6 +125,26 @@ static void testPanelHandshake() {
   panel.link(true);
 }
 
+static void testPressTiming() {
+  for (auto ms : {0, 1, 9, 10, 491, 499, 500, 501}) {
+    Panel panel;
+    panel.bind(0x80 | 4);
+    panel.step(1, s1(true));
+    panel.step(ms, s1(false));
+    Events expected{Event::ACTIVE, Event::INACTIVE};
+    if (ms >= 10) expected.push_back(ms >= 500 ? Event::LONG : Event::SHORT);
+    assert(input_service.events == expected);
+  }
+
+  for (uint8_t duration : {0, 1, 2}) {
+    Panel panel;
+    panel.bind(0x80 | 4);
+    panel.step(1, om({0xb3, 4, 0, duration}));
+    assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, duration ? Event::LONG : Event::SHORT}));
+  }
+}
+
 int main() {
+  testPressTiming();
   testPanelHandshake();
 }

@@ -226,7 +226,7 @@ class YFCoverUI : public InputDriver {
   void DebugFlush(bool force);
 
   // ---- Protocol events ----
-  void OnPanelButton(uint8_t button_id, bool pressed, uint8_t press_duration);
+  void OnPanelButton(uint8_t button_id, PanelButtonEvent event);
   void OnPanelEmergency(uint8_t state);
   void OnPanelRain(bool raining);
 
