@@ -52,8 +52,11 @@ The firmware ignores their value, so you can omit the entry in new configuration
 Keep `hall_mux` matched to the physical wiring. Use `om` for the robot adapter or `oem_idc` for
 the 16-pin IDC connector on carrier boards v1.2.0 and later.
 
+Shared buttons such as `S1` use the same name and ID on both protocols.
 On the stock SA 9B/11L panel, use `H4`, `H6`, `H8` and `H10` for the four duration buttons.
-On OM panels, numeric `button_id` values match the IDs sent by the panel.
+On OM panels, numeric `button_id` values match the IDs sent by the panel. The panel firmware
+can assign a different function to a physical button. For example, some OM panels send
+`MON` and `TUE` for the 4 h and 6 h buttons to control volume.
 
 ## Prerequisites
 

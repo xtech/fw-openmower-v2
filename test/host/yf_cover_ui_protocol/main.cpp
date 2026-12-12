@@ -154,7 +154,10 @@ static void testModelRequiresVersion() {
 
 static void testPanelHandshake() {
   Panel panel;
-  panel.bind(0x80 | 4);
+  lwjson_stream_parser_t json{};
+  strcpy(json.data.str.buff, "S1");
+  assert(panel.driver.OnInputConfigValue(&json, "button_id", LWJSON_STREAM_TYPE_STRING, panel.input));
+  panel.bind(panel.input.yf_cover_ui.channel);
   panel.link();
   panel.step(100, s1(true));
   panel.step(100, s1(false));
@@ -162,6 +165,10 @@ static void testPanelHandshake() {
   panel.delay(3100);
   assert(!panel.driver.IsAvailable());
   panel.link(true);
+  panel.step(100, oem(0xfffa));
+  input_service.events.clear();
+  panel.step(100, om({0xb3, 4, 0, 0}));  // The same named S1 binding works after swapping to OM.
+  assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
 }
 
 static void testHandshakeOrder() {
@@ -205,6 +212,48 @@ static void testHandshakeRetry() {
     panel.step(10, report);
     assert(panel.uart.sent.at(1) == oem(0x0000));
     assert(panel.driver.IsAvailable());
+  }
+}
+
+static void testKeyReplyLength() {
+  for (uint16_t id : {0x5062, 0x5063, 0x503d}) {
+    const bool sa = id == 0x503d;
+    Panel panel;
+    panel.bind(0x80 | 4);
+    panel.link(sa);
+    Bytes keys(sa ? 7 : 12, 1);  // All mapped positions, but the last wire byte is missing.
+    keys[sa ? 4 : 1] = 0;
+    panel.step(100, oem(id, keys));
+    assert(input_service.events.empty());
+    keys.push_back(1);
+    panel.step(100, oem(id, keys));
+    assert(panel.input.IsActive());
+    for (int i = 0; i < 3; ++i) {
+      panel.delay(900);
+      panel.step(100, oem(id, Bytes(keys.size() - 1, 1)));
+    }
+    assert(!panel.driver.IsAvailable());
+    assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE}));
+  }
+}
+
+static void testInitialIdleLevel() {
+  for (bool late_binding : {false, true}) {
+    Panel panel;
+    panel.link();
+    const auto volume = sound_service.volume;
+    if (late_binding) panel.step(100, s1(false));
+    panel.input.invert = true;
+    panel.bind(0x80 | 4);
+    panel.step(100, s1(false));
+    assert(panel.input.IsActive());
+    panel.step(100, s1(false));
+    assert(input_service.events == Events{Event::ACTIVE});
+    assert(sound_service.volume == volume);
+    panel.step(100, oem(0xfffa));
+    panel.link();
+    panel.step(100, s1(false));
+    assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::ACTIVE}));
   }
 }
 
@@ -357,6 +406,7 @@ static void testConfigReload() {
   // A press that began under the old binding must not trigger the new one.
   configure(R"({"yf_cover_ui":[{"channel":"button","button_id":"S2"},{"channel":"button","button_id":"S1"}]})");
   assert(service.active_inputs == 0);
+  panel.step(100, s1(true));
   panel.step(600, s1(false));
   assert(service.events.empty());
   panel.step(100, s1(true));
@@ -536,6 +586,8 @@ static void testLegacyProtocolConfig() {
 }
 
 int main() {
+  testKeyReplyLength();
+  testInitialIdleLevel();
   testHandshakeOrder();
   testHandshakeRetry();
   testModelRequiresVersion();

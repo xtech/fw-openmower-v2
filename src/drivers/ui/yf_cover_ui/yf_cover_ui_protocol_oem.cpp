@@ -120,6 +120,7 @@ void YFCoverUIOEMProtocol::Reset() {
   // The panel may have been swapped during the disconnect. Wait for its version again.
   model_ = nullptr;
   for (bool& pressed : last_buttons_) pressed = false;
+  RequestIdleLevels();
   cycle_started_ = false;
   last_cycle_ticks_ = 0;
   cycle_count_ = 0;
@@ -271,8 +272,8 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
 
   // Other panels can reuse these IDs. Match only against the selected layout.
   if (open_ && model_ && wire_id != 0 && (wire_id == model_->key_answer_id || wire_id == model_->key_event_id)) {
-    // A poll has the same ID as its reply. Require all mapped keys before updating any of them.
-    if (payload_len - 2 < model_->key_count) return;
+    // A poll has the same ID as its reply. Require the complete wire sample, including unused bytes.
+    if (payload_len - 2 < model_->key_state_bytes) return;
     frame_pending_ = true;
     DecodeButtons(payload + 2, payload_len - 2, wire_id == model_->key_event_id);
     return;
@@ -343,12 +344,14 @@ void YFCoverUIOEMProtocol::RememberUnknownFrame(const uint8_t* frame, size_t len
 
 void YFCoverUIOEMProtocol::DecodeButtons(const uint8_t* states, size_t len, const bool from_events) {
   if (model_ == nullptr) return;
+  const bool report_idle = report_idle_.exchange(false);
   const Debug source = from_events ? Debug::KeyEvents : Debug::KeyStates;
   for (size_t pos = 0; pos < len && pos < model_->key_count && pos < MAX_KEYS; pos++) {
     // The keys are active low: 0x01 = released, 0x00 = pressed (measured: one key held turns only
     // its own byte to 0x00, see OEM_KEYS_C500A).
     const bool pressed = (states[pos] == 0x00);
-    if (pressed == last_buttons_[pos]) continue;
+    const bool initial_release = report_idle && !pressed;
+    if (!initial_release && pressed == last_buttons_[pos]) continue;
     last_buttons_[pos] = pressed;
 
     const YFCoverUIButton id = model_->keys[pos];

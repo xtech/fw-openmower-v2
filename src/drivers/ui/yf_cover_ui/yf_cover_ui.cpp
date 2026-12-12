@@ -151,6 +151,7 @@ bool YFCoverUI::OnStart() {
   }
   xbot::service::Lock lock(&inputs_mutex_);
   inputs_enabled_ = true;
+  oem_protocol_.RequestIdleLevels();
   if (emergency_received_) UpdateEmergencyInputs();
   return true;
 }

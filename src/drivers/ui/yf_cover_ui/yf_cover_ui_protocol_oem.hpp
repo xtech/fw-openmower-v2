@@ -119,6 +119,12 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   void OnRx(const uint8_t* data, size_t len) override;
   void Tick(const YFCoverUIStatus& status, uint32_t now) override;
 
+  /// InputService may start after the first poll. Report idle levels on the next sample
+  /// so inverted bindings initialize without replaying held keys.
+  void RequestIdleLevels() {
+    report_idle_.store(true);
+  }
+
  private:
   /** @brief Handle one complete, checksum-verified frame. */
   void HandleFrame(const uint8_t* frame, size_t len);
@@ -155,6 +161,7 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   uint8_t last_led_codes_[MAX_LEDS]{};   ///< last logged LED codes, to log changed frames only
   bool led_logged_ = false;              ///< last_led_codes_ holds a valid frame
   bool last_buttons_[MAX_KEYS]{};        ///< last button levels, to report changes only
+  etl::atomic<bool> report_idle_{true};  ///< requested by the service thread, consumed by the UART thread
   uint32_t last_unknown_log_ticks_ = 0;  ///< rate limiter state of the unknown frame report
 };
 

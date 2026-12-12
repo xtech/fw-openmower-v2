@@ -55,9 +55,9 @@ enum class Debug : uint16_t {
 /**
  * @brief Button ids reported by the panels.
  *
- * The values are the logical button ids, not wire values: each protocol maps the positions of its
- * key frames onto them (see the OEM model descriptors). In the input config a button may also be
- * given by name ("button_id: ok"), see YFCoverUIButtonFromName().
+ * The OEM model descriptors map key positions to these IDs. Shared buttons use their OM wire IDs.
+ * OM forwards the ID sent by the panel, which may assign a different function to a physical key.
+ * A name in the input config ("button_id: ok") selects its ID via YFCoverUIButtonFromName().
  */
 enum class YFCoverUIButton : uint8_t {
   NONE = 0,  ///< no button, used for unused frame positions

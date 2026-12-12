@@ -65,6 +65,7 @@ struct OEMPanelModel {
   uint16_t key_request_id;      ///< frame we send to poll the key states (0 = polling unknown)
   uint16_t key_answer_id;       ///< id the panel answers with (0 = unknown)
   uint16_t key_event_id;        ///< id of the panel's pushed key events (0 = no such frame)
+  uint8_t key_state_bytes;      ///< length of a complete key sample, including unused positions
   uint8_t key_count;            ///< entries in keys[]
   const YFCoverUIButton* keys;  ///< logical button per position in the key frame
 };
@@ -132,6 +133,7 @@ inline constexpr OEMPanelModel OEM_MODELS[] = {
         0x5063,  // key poll
         0x5063,  // key answer
         0x5062,  // key events
+        13,      // position 12 is unused
         sizeof(OEM_KEYS_C500A) / sizeof(OEM_KEYS_C500A[0]),
         OEM_KEYS_C500A,
     },
@@ -155,6 +157,7 @@ inline constexpr OEMPanelModel OEM_MODELS[] = {
         0x503D,  // key poll: answers with 8 bytes, one GPIO/key state each
         0x503D,  // key states (the panel pushes 50 3C on a key change, contents not understood)
         0,       // no separate event frame decoded (TODO(RE) 50 3C)
+        8,       // position 7 is unused
         sizeof(OEM_KEYS_SA) / sizeof(OEM_KEYS_SA[0]),
         OEM_KEYS_SA,
     },
