@@ -26,8 +26,14 @@ void GpioInputDriver::tick() {
 }
 
 static Bytes oem(uint16_t id, const Bytes& payload = {}) {
-  Bytes frame(6 + payload.size());
-  OEMBuildFrame(frame.data(), id, payload.data(), payload.size());
+  // Build the panel side independently so a firmware encoder change cannot mask a wire mismatch.
+  assert(payload.size() <= OEM_FRAME_CAPACITY - 6);
+  Bytes frame{0x55, 0xaa, static_cast<uint8_t>(payload.size() + 2), static_cast<uint8_t>(id >> 8),
+              static_cast<uint8_t>(id)};
+  for (auto byte : payload) frame.push_back(byte);
+  uint8_t checksum = 0;
+  for (auto byte : frame) checksum += byte;
+  frame.push_back(checksum);
   return frame;
 }
 
