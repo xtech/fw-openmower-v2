@@ -19,15 +19,9 @@ inline struct Sound {
   }
 } sound_service;
 inline struct Gps {
-  xbot::driver::gps::GpsDriver::GpsState state{};
-  bool IsGpsStateValid() {
-    return false;
-  }
-  const auto& GetGpsState() {
-    return state;
-  }
-  auto GetGpsRtkMode() {
-    return state.rtk_type;
+  xbot::driver::gps::GpsDriver* driver = nullptr;
+  auto GetFixQuality() {
+    return driver ? driver->GetFixQuality() : xbot::driver::gps::GpsDriver::FixQuality{};
   }
 } gps_service;
 inline struct Emergency {

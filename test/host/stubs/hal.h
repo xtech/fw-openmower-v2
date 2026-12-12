@@ -40,7 +40,12 @@ inline void uartStartReceive(UARTDriver* u, size_t len, uint8_t* data) {
 inline void uartStartReceiveI(UARTDriver* u, size_t len, uint8_t* data) {
   uartStartReceive(u, len, data);
 }
-inline int uartSendFullTimeout(UARTDriver* u, size_t* n, uint8_t* p, int) {
+constexpr size_t UART_ERR_NOT_ACTIVE = SIZE_MAX;
+inline size_t uartStopReceiveI(UARTDriver* u) {
+  return u->buf.NDTR;
+}
+inline int uartSendFullTimeout(UARTDriver* u, size_t* n, const void* data, systime_t) {
+  const auto* p = static_cast<const uint8_t*>(data);
   u->sent.emplace_back(p, p + *n);
   return MSG_OK;
 }

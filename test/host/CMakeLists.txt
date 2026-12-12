@@ -21,12 +21,14 @@ add_executable(yf_cover_ui_protocol
   yf_cover_ui_protocol/main.cpp ${panel_sources}
   ${root}/src/ulog_rate_limit.cpp ${root}/src/json_stream.cpp
   ${root}/src/drivers/input/input_driver.cpp ${root}/src/services/input_service/input_service.cpp
-  ${root}/ext/cobs/cobs.c
+  ${root}/src/debug/debuggable_driver.cpp ${root}/src/drivers/gps/gps_driver.cpp
+  ${root}/src/drivers/gps/nmea_gps_driver.cpp ${root}/src/drivers/gps/ublox_gps_driver.cpp
+  ${root}/ext/cobs/cobs.c ${root}/ext/minmea/minmea.c
   ${json}/lwjson/lwjson_stream.c ${json}/lwjson/lwjson.c
   ${hs}/src/heatshrink_decoder.c ${hs}/src/heatshrink_encoder.c
   ${xs}/src/DataSource.cpp ${xi}/src/HeatshrinkEncode.cpp)
 target_include_directories(yf_cover_ui_protocol PRIVATE ${ui} ${root}/ext/cobs ${json}/include
-  ${xs}/include ${xi}/include ${hs}/include ${hs}/src)
+  ${xs}/include ${xi}/include ${hs}/include ${hs}/src ${root}/ext/minmea)
 target_compile_definitions(yf_cover_ui_protocol PRIVATE LWJSON_IGNORE_USER_OPTS HEATSHRINK_DYNAMIC_ALLOC=0
   HEATSHRINK_STATIC_WINDOW_BITS=9 HEATSHRINK_STATIC_LOOKAHEAD_BITS=5)
 add_test(NAME yf_cover_ui_protocol COMMAND yf_cover_ui_protocol)

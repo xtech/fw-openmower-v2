@@ -7,8 +7,38 @@
 #include <etl/algorithm.h>
 
 #include <cmath>
+#include <xbot-service/Lock.hpp>
 
 namespace xbot::driver::gps {
+
+void GpsDriver::UpdateFixQuality(QualityUpdate update) {
+  xbot::service::Lock lock(&quality_mutex_);
+  const auto now = chVTGetSystemTimeX();
+  if (update == QualityUpdate::Solution || update == QualityUpdate::Position) {
+    position_ticks_ = now;
+    quality_.rtk = gps_state_.rtk_type;
+  }
+  if (update == QualityUpdate::Solution || update == QualityUpdate::FixType) fix_ticks_ = now;
+  if (update == QualityUpdate::Solution || update == QualityUpdate::Accuracy) {
+    accuracy_ticks_ = now;
+    quality_.horizontal_accuracy_m = static_cast<float>(gps_state_.position_h_accuracy);
+  }
+  const bool valid = gps_state_valid_ && gps_state_.fix_type >= GpsState::FIX_2D;
+  if (quality_has_fix_ && !valid) quality_.horizontal_accuracy_m = -1.0f;
+  quality_has_fix_ = valid;
+}
+
+GpsDriver::FixQuality GpsDriver::GetFixQuality() {
+  // Allow two update periods for 1 Hz receivers. Unrelated sentences cannot renew a stale component.
+  constexpr auto max_age = TIME_MS2I(2000);
+  xbot::service::Lock lock(&quality_mutex_);
+  const auto now = chVTGetSystemTimeX();
+  if (!quality_has_fix_ || !std::isfinite(quality_.horizontal_accuracy_m) || quality_.horizontal_accuracy_m < 0 ||
+      now - position_ticks_ >= max_age || now - fix_ticks_ >= max_age || now - accuracy_ticks_ >= max_age) {
+    return {};
+  }
+  return quality_;
+}
 
 void GpsDriver::RawDataInput(uint8_t *data, size_t size) {
   if (!IsRawMode()) return;

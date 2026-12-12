@@ -39,6 +39,10 @@ class GpsService : public GpsServiceBase {
     return gps_driver_ ? gps_driver_->GetGpsState() : empty_gps_state_;
   }
 
+  GpsDriver::FixQuality GetFixQuality() const {
+    return gps_driver_ ? gps_driver_->GetFixQuality() : GpsDriver::FixQuality{};
+  }
+
   /** @brief Current RTK mode; NONE when no driver is loaded. */
   GpsRtkMode GetGpsRtkMode() const {
     return gps_driver_ ? gps_driver_->GetGpsState().rtk_type : GpsRtkMode::RTK_NONE;

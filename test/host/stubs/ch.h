@@ -17,6 +17,18 @@ inline std::function<eventmask_t()> wait_hook;
 #define THD_WORKING_AREA(name, size) uint8_t name[size]
 #define MUTEX_DECL(name) std::mutex name
 #define EVENT_MASK(id) (1U << (id))
+constexpr eventmask_t ALL_EVENTS = UINT32_MAX;
+constexpr systime_t TIME_INFINITE = UINT32_MAX;
+inline void chSysLock() {
+}
+inline void chSysUnlock() {
+}
+inline void chMtxLock(std::mutex* mutex) {
+  mutex->lock();
+}
+inline void chMtxUnlock(std::mutex* mutex) {
+  mutex->unlock();
+}
 
 inline systime_t chVTGetSystemTimeX() {
   return ticks;

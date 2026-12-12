@@ -59,6 +59,13 @@ class GpsDriver : public DebuggableDriver {
 
   enum Level { VERBOSE, INFO, WARN, ERROR };
 
+  /// Position accuracy and RTK stage from the same receiver snapshot.
+  struct FixQuality {
+    float horizontal_accuracy_m = -1.0f;  ///< unknown until both fix and accuracy are fresh
+    GpsState::RTKType rtk = GpsState::RTK_NONE;
+  };
+  FixQuality GetFixQuality();
+
   typedef etl::delegate<void(const GpsState &new_state)> StateCallback;
 
  public:
@@ -99,6 +106,10 @@ class GpsDriver : public DebuggableDriver {
   bool gps_state_valid_{};
   GpsState gps_state_{};
 
+  // NMEA splits a solution across GGA, GSA and GST. UBX reports all three in NAV-PVT.
+  enum class QualityUpdate { Position, FixType, Accuracy, Solution };
+  void UpdateFixQuality(QualityUpdate update);
+
   /**
    * Send a message to the GPS. This will just output to the serial port
    * directly
@@ -111,6 +122,11 @@ class GpsDriver : public DebuggableDriver {
   virtual size_t ProcessBytes(const uint8_t *buffer, size_t len) = 0;
 
  private:
+  MUTEX_DECL(quality_mutex_);
+  FixQuality quality_{};
+  bool quality_has_fix_ = false;
+  systime_t position_ticks_ = 0, fix_ticks_ = 0, accuracy_ticks_ = 0;
+
   // Extend the config struct by a pointer to this instance, so that we can access it in callbacks.
   struct UARTConfigEx : UARTConfig {
     GpsDriver *context;

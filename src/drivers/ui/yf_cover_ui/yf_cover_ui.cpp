@@ -47,18 +47,11 @@ static const ioline_t HALL_MUX_LINE = LINE_GPIO7;  ///< Hall- MUX selector GPIO
  * because the high level value does not exist during the 30-40 s before ROS is up - the panel would
  * show the worst stage until then.
  */
-static float LocalGpsQuality() {
-  using GpsState = xbot::driver::gps::GpsDriver::GpsState;
+static float LocalGpsQuality(float accuracy) {
   // Below this accuracy ROS considers the position usable and maps it to 100 %.
   constexpr float MAX_POSITION_ACCURACY_M = 0.2f;
 
-  // A lost fix only shows up here: the driver keeps fix_type/rtk_type from the last solution.
-  if (!gps_service.IsGpsStateValid()) return -1.0f;
-
-  const GpsState& state = gps_service.GetGpsState();
-  if (state.fix_type < GpsState::FIX_2D) return -1.0f;  // NO_FIX / DR_ONLY
-
-  const float accuracy = static_cast<float>(state.position_h_accuracy);
+  if (accuracy < 0.0f) return -1.0f;
   return 1.0f - fminf(1.0f, accuracy / MAX_POSITION_ACCURACY_M);
 }
 
@@ -253,8 +246,9 @@ YFCoverUIStatus YFCoverUI::BuildStatus() const {
   status.high_level = static_cast<uint8_t>(high_level_service.GetStateId());
   // Accuracy based quality from the local receiver (negative = no fix), plus the RTK stage it came
   // from: without an RTK fix the panel shows the bar blinking instead of the accuracy.
-  status.gps_quality = LocalGpsQuality();
-  status.gps_rtk = gps_service.GetGpsRtkMode();
+  const auto fix = gps_service.GetFixQuality();
+  status.gps_quality = LocalGpsQuality(fix.horizontal_accuracy_m);
+  status.gps_rtk = fix.rtk;
 
   status.emergency_reasons = emergency_service.GetEmergencyReasons();
   status.rain = rain_detected_.load();

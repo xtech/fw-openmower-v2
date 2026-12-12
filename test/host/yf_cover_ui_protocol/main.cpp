@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cobs.h>
+#include <drivers/gps/nmea_gps_driver.h>
+#include <drivers/gps/ublox_gps_driver.h>
 #include <etl/crc16_ccitt.h>
 
 #include <algorithm>
@@ -250,7 +252,106 @@ static void testLostLink() {
   assert(!panel.driver.IsAvailable());
 }
 
+static Bytes nmea(const std::string& body) {
+  uint8_t checksum = 0;
+  for (auto c : body) checksum ^= c;
+  char suffix[8];
+  snprintf(suffix, sizeof(suffix), "*%02X\r\n", checksum);
+  const auto line = "$" + body + suffix;
+  return Bytes(line.begin(), line.end());
+}
+
+static void testGpsQuality() {
+  using namespace xbot::driver::gps;
+  for (bool ubx : {false, true}) {
+    UARTDriver uart{};
+    UbxGpsDriver binary;
+    NmeaGpsDriver text;
+    gps_service.driver = ubx ? static_cast<GpsDriver*>(&binary) : &text;
+    assert(gps_service.driver->StartDriver(&uart, 115200));
+    auto run_gps = run_thread;
+    auto receive = [&](const Bytes& data) {
+      struct NextWait {};
+      bool delivered = false;
+      wait_hook = [&]() -> eventmask_t {
+        if (delivered) throw NextWait{};
+        delivered = true;
+        assert(data.size() < uart.capacity);
+        memset(uart.rx, 0, uart.capacity);
+        std::copy(data.begin(), data.end(), uart.rx);
+        uart.config->rxend_cb(&uart);
+        return 1;
+      };
+      try {
+        run_gps();
+      } catch (const NextWait&) {
+      }
+      wait_hook = {};
+    };
+
+    Panel panel;
+    panel.link();
+    auto gpsBar = [&]() {
+      panel.uart.sent.clear();
+      panel.step(100, oem(0x501d));
+      const auto& leds = panel.uart.sent.at(0);
+      assert(OEMFrameIdFrom(leds.data() + 3) == 0x508e);
+      return Bytes(leds.begin() + 9, leds.begin() + 13);
+    };
+    const Bytes unknown(4, 0x21);
+    const Bytes half{0x10, 0x10, 0, 0};
+    assert(gpsBar() == unknown);
+    if (!ubx) {
+      const auto pos = nmea("GPGGA,123519,4807.038,N,01131.000,E,4,08,0.9,545.4,M,46.9,M,,");
+      const auto fix = nmea("GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1");
+      const auto accuracy = nmea("GPGST,123519.00,1.0,1.0,1.0,1.0,0.06,0.08,0.10");
+      receive(pos);
+      receive(fix);
+      assert(gpsBar() == unknown);
+      receive(accuracy);
+      assert(gpsBar() == half);
+      ticks += TIME_MS2I(3000);
+      receive(pos);
+      receive(fix);
+      assert(gpsBar() == unknown);
+      receive(accuracy);
+      assert(gpsBar() == half);
+      ticks += TIME_MS2I(3000);
+      receive(accuracy);
+      assert(gpsBar() == unknown);
+    } else {
+      auto nav = [&](bool valid) {
+        UbxNavPvt pvt{};
+        pvt.fixType = 3;
+        pvt.flags = valid ? 0x83 : 0;
+        pvt.hAcc = 100;
+        Bytes buffer{0xb5, 0x62, 1, 7, sizeof(pvt), 0};
+        const auto* data = reinterpret_cast<const uint8_t*>(&pvt);
+        buffer.insert(buffer.end(), data, data + sizeof(pvt));
+        uint8_t a = 0, b = 0;
+        for (size_t i = 2; i < buffer.size(); ++i) {
+          a += buffer[i];
+          b += a;
+        }
+        buffer.push_back(a);
+        buffer.push_back(b);
+        receive(buffer);
+      };
+      ticks = UINT32_MAX - TIME_MS2I(50);
+      nav(true);
+      assert(gpsBar() == half);
+      nav(false);
+      assert(gpsBar() == unknown);
+      nav(true);
+      ticks += TIME_MS2I(3000);
+      assert(gpsBar() == unknown);
+    }
+    gps_service.driver = nullptr;
+  }
+}
+
 int main() {
+  testGpsQuality();
   testLostLink();
   testSessionCleanup();
   testCancelOnTimeout();
