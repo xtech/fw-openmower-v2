@@ -152,7 +152,7 @@ class YFCoverUIOEMProtocol final : public YFCoverUIProtocolBase {
   uint8_t led_codes_[MAX_LEDS]{};           ///< LED codes of the current LED frame
   const OEMPanelModel* model_ = nullptr;    ///< panel model, set from the version frame
   bool model_reported_ = false;             ///< the model was logged / "unknown" was logged
-  bool frame_pending_ = false;              ///< a frame arrived since the last Tick()
+  bool frame_pending_ = false;              ///< handshake completed or linked activity since Tick()
   uint32_t last_frame_ticks_ = 0;           ///< when the last frame arrived (panel watchdog)
   bool cycle_started_ = false;              ///< cyclic mainboard frames started
   uint32_t last_cycle_ticks_ = 0;

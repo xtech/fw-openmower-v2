@@ -217,7 +217,41 @@ static void testSessionCleanup() {
   }
 }
 
+static void testLostLink() {
+  Panel panel;
+  panel.bind(0x80 | 4);
+  panel.link();
+  panel.step(100, s1(true));
+  panel.uart.sent.clear();
+  const auto ping = oem(0x4001, {0});
+  panel.step(100, ping);
+  assert(panel.driver.IsAvailable());
+  assert(std::count(panel.uart.sent.begin(), panel.uart.sent.end(), oem(0xffff)) == 0);
+  Bytes burst = oem(0xfffa);
+  burst.insert(burst.end(), ping.begin(), ping.end());
+  panel.step(100, burst);
+  assert(!panel.driver.IsAvailable() && !panel.input.IsActive());
+  assert(panel.uart.sent.back() == oem(0xffff));
+  for (int i = 0; i < 12; i++) {
+    panel.delay(900);
+    panel.step(100, oem(0xfffa));
+    panel.step(1, ping);
+    assert(!panel.driver.IsAvailable());
+  }
+  assert(std::count(panel.uart.sent.begin(), panel.uart.sent.end(), oem(0xffff)) == 13);
+  panel.link();
+  panel.step(1, s1(false));
+  assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE}));
+  // Unknown traffic cannot keep a session alive.
+  for (int i = 0; i < 3; i++) {
+    panel.delay(900);
+    panel.step(100, oem(0x5000));
+  }
+  assert(!panel.driver.IsAvailable());
+}
+
 int main() {
+  testLostLink();
   testSessionCleanup();
   testCancelOnTimeout();
   testQuietDiscovery();

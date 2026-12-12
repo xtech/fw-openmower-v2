@@ -113,22 +113,17 @@ void YFCoverUI::FeedRx(const volatile uint8_t* data, size_t len) {
 
   if (debug_mask_.load() & static_cast<uint16_t>(Debug::RawRx)) DebugAppend(bytes, len);
 
-  if (protocol_impl_ != nullptr) {
-    protocol_impl_->OnRx(bytes, len);
-    return;
+  if (!protocol_impl_) quiet_since_ticks_ = chVTGetSystemTimeX();
+  // During discovery try the stronger OM signature first.
+  if (!protocol_impl_ || protocol_impl_ == &om_protocol_) {
+    om_protocol_.OnRx(bytes, len);
+    if (!protocol_impl_ && om_protocol_.HasSeenFrame()) ActivateProtocol(&om_protocol_);
+    if (protocol_impl_) return;
   }
 
-  // Panel family not known yet: hand the bytes to both implementations and take the one that
-  // completes a valid frame first. The OM framing (COBS + CRC16) is the stronger signature, so it
-  // is tried first; the OEM framing (55 AA + 8 bit sum) follows.
-  quiet_since_ticks_ = chVTGetSystemTimeX();
-  om_protocol_.OnRx(bytes, len);
-  if (om_protocol_.HasSeenFrame()) {
-    ActivateProtocol(&om_protocol_);
-    return;
-  }
+  // A LostLink may reset detection and be followed by a fresh ping in the same DMA batch.
   oem_protocol_.OnRx(bytes, len);
-  if (oem_protocol_.HasSeenFrame()) ActivateProtocol(&oem_protocol_);
+  if (!protocol_impl_ && oem_protocol_.HasSeenFrame()) ActivateProtocol(&oem_protocol_);
 }
 
 void YFCoverUI::DebugAppend(const uint8_t* data, size_t len) {

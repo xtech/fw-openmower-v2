@@ -117,6 +117,7 @@ void YFCoverUI::Start(UARTDriver* uart) {
       .button = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelButton>(*this),
       .emergency = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelEmergency>(*this),
       .rain = etl::make_delegate<YFCoverUI, &YFCoverUI::OnPanelRain>(*this),
+      .link_lost = etl::make_delegate<YFCoverUI, &YFCoverUI::RestartDetection>(*this),
   };
   om_protocol_.Init(tx, events);
   oem_protocol_.Init(tx, events);
@@ -212,10 +213,9 @@ void YFCoverUI::RestartDetection() {
   quiet_since_ticks_ = chVTGetSystemTimeX();
   // Drop the detected family and the state of both implementations: the next panel frame picks the
   // family again (a panel that was swapped or re-flashed is picked up without a reboot).
-  if (protocol_impl_ != nullptr) {
-    ClearPanelInputs();
-    protocol_impl_ = nullptr;
-  }
+  ui_available_.store(false);
+  if (protocol_impl_ || oem_protocol_.HasSeenFrame()) ClearPanelInputs();
+  protocol_impl_ = nullptr;
   om_protocol_.Reset();
   oem_protocol_.Reset();
   om_protocol_.RestartDetection();

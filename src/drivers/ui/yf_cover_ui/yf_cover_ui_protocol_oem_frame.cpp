@@ -29,6 +29,8 @@ void OEMFrameParser::Feed(const uint8_t* data, size_t len, void* ctx, const Fram
     // Hand out every frame that is complete now, keep whatever arrived behind it.
     while (ParseBuffered(ctx, on_frame, on_error)) {
       if (on_frame != nullptr) on_frame(ctx, buf_, frame_len_);
+      // The session ended inside the callback. Reset() already discarded this frame.
+      if (len_ == 0) break;
       const size_t rest = len_ - frame_len_;
       if (rest > 0) memmove(buf_, buf_ + frame_len_, rest);
       len_ = rest;

@@ -96,6 +96,7 @@ class YFCoverUIProtocolBase {
     etl::delegate<void(uint8_t button_id, PanelButtonEvent event)> button;
     etl::delegate<void(uint8_t emergency_state)> emergency;
     etl::delegate<void(bool raining)> rain;
+    etl::delegate<void()> link_lost;
   };
 
   virtual ~YFCoverUIProtocolBase() = default;

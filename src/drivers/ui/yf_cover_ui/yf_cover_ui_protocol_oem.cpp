@@ -114,6 +114,8 @@ void YFCoverUIOEMProtocol::Reset() {
   parser_.Reset();
   handshake_.Reset();
   open_ = false;
+  frame_pending_ = false;
+  last_frame_ticks_ = 0;
   info_[0] = '\0';
   // Forget the model as well: after a link loss the panel may have been swapped, and the key frames of
   // the known models identify it again (see IsKeyFrame) - no version frame required.
@@ -288,9 +290,6 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   const uint16_t wire_id = OEMFrameIdFrom(payload);
   const OEMFrame frame_id = OEMFrameFrom(wire_id);
 
-  // A ping is no sign of life: a panel that reboots pings, and counting that as a keepalive kept the
-  // link "open" while the panel was waiting for a handshake (see the timeout in Tick()).
-  if (frame_id != OEMFrame::Ping) frame_pending_ = true;
   const uint16_t bit = OEMDebugBitForFrame(frame_id);
   if ((bit != 0 && DebugEnabled(bit)) || DebugEnabled(Debug::Frames) || DebugEnabled(Debug::RawRx)) {
     LogFrame("RX", frame, len);
@@ -300,6 +299,7 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
   // They also mean the panel has finished its handshake (now or in an earlier attempt).
   bool key_from_events = false;
   if (IsKeyFrame(wire_id, key_from_events)) {
+    frame_pending_ = true;
     // A key frame proves that the panel finished its handshake earlier - but only take that
     // shortcut when no handshake is in progress: a panel that answers our key polls while it is
     // restarting its own handshake would otherwise mark the half done handshake as complete, and the
@@ -328,13 +328,18 @@ void YFCoverUIOEMProtocol::HandleFrame(const uint8_t* frame, size_t len) {
       if (DebugEnabled(Debug::LostLink) || DebugEnabled(Debug::Frames)) {
         ULOG_INFO("YFCoverUI OEM: panel reports a lost link");
       }
-      break;
+      if (events_.link_lost) {
+        events_.link_lost();  // the driver resets both protocols and cancels held keys
+      } else {
+        Reset();
+      }
+      return;
 
-    // Known frames that need no handling here.
-    case OEMFrame::Leds:       // mainboard -> panel, we never receive it
-    case OEMFrame::Status:     // the panel's answer to our status frame
-    case OEMFrame::PanelTick:  // the panel's keepalive
+    case OEMFrame::Leds: break;  // outgoing only
+    case OEMFrame::Status:
+      if (payload_len == 3) frame_pending_ = true;  // one-byte status reply
       break;
+    case OEMFrame::PanelTick: frame_pending_ = true; break;
 
     default:
       // Valid framing but an id we do not know: remember it for the rate limited report in Tick().
@@ -436,6 +441,7 @@ void YFCoverUIOEMProtocol::AnswerHandshake(const uint8_t* frame, size_t len) {
 
   if (result.completed) {
     open_ = true;
+    frame_pending_ = true;
     if (DebugEnabled(Debug::Frames)) ULOG_INFO("YFCoverUI OEM: handshake done");
   }
 }
