@@ -81,15 +81,24 @@ bool PowerService::update_battery_percent_() {
   // Keep the last percentage when the ADC has no usable measurement.
   if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return false;
 
-  // Full = the recharge threshold of the charger: a pack that falls below it is what the charger
-  // itself calls "not full any more" and starts a new cycle, so it is the honest 100 % for a voltage
-  // based state of charge. The charge-voltage set point can be a ceiling the pack never reaches
-  // (the charger terminates on current).
-  float full = charger_->getChargeVoltageTarget();
-  const float recharge_fraction = charger_->getReChargeFraction();
-  if (std::isfinite(full) && std::isfinite(recharge_fraction) && recharge_fraction > 0.5f) {
-    full *= recharge_fraction;
+  // Full = the voltage the pack is charged to. Until the first end of charge that is the charge
+  // voltage limit, from then on the voltage the pack really reached - learned from the last sample
+  // that was taken while the charger was still pushing current. The sample after DONE is already
+  // relaxed, so a full pack would read less than 100 % from then on.
+  const bool charging = charger_status_ == CHARGER_STATUS::TRICKLE || charger_status_ == CHARGER_STATUS::PRE_CHARGE ||
+                        charger_status_ == CHARGER_STATUS::CC || charger_status_ == CHARGER_STATUS::CV ||
+                        charger_status_ == CHARGER_STATUS::TOP_OFF;
+  const bool done = charger_status_ == CHARGER_STATUS::DONE;
+  if (charging) charging_volts_ = battery_volts_;
+  if (done && !done_before_ && std::isfinite(charging_volts_)) {
+    full_volts_ = charging_volts_;
+    ULOG_ARG_INFO(&service_id_, "State of charge: full = %.3f V (learned at the end of charge)",
+                  static_cast<double>(full_volts_));
   }
+  // Re-armed as soon as the status leaves DONE, so every end of charge learns again
+  done_before_ = done;
+
+  float full = std::isfinite(full_volts_) ? full_volts_ : charger_->getChargeVoltageTarget();
   if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultChargeVoltage();
   if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultBatteryFullVoltage();
 
@@ -104,6 +113,10 @@ bool PowerService::update_battery_percent_() {
   // 0 %, not "unknown" - negative only means "not measured yet".
   const float percent = (battery_volts_ - empty) / (full - empty);
   battery_percent_ = etl::max(0.0f, etl::min(1.0f, percent));
+
+  // A pack that still takes current is not full: reserve 100 % for the end of charge, so the value
+  // tells whether the charger is still working. It keeps climbing up to 99 %.
+  if (!done) battery_percent_ = etl::min(battery_percent_, 0.99f);
   return true;
 }
 
@@ -249,6 +262,9 @@ void PowerService::update_charger_() {
       }
       success &= s;
     }
+    // Read before the voltage: the state of charge needs this poll's charge phase (it reserves the
+    // last percent for the end of charge and learns the end of charge voltage on the DONE edge).
+    charger_status_ = charger_->getChargerStatus();
     {
       float sample;
       const bool s = charger_->readBatteryVoltage(sample);
@@ -276,7 +292,6 @@ void PowerService::update_charger_() {
       }
       success &= s;
     }
-    charger_status_ = charger_->getChargerStatus();
 
     if (!success || charger_status_ == CHARGER_STATUS::COMMS_ERROR) {
       battery_percent_valid_ = false;

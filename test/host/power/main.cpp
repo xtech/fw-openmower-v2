@@ -55,7 +55,7 @@ static void testBatteryRecovery() {
   memcpy(bus.registers + 0x33, &vb, sizeof(vb));
   tick();
   const float before = service.GetBatteryPercent();
-  assert(std::fabs(before - 0.9383f) < 0.001f);
+  assert(std::fabs(before - 0.6197f) < 0.001f);  // (27 - 24) / (28.841 - 24)
   assert(service.sent_battery_percent == before);
   // A voltage read can fail while the charger status register still reads normally.
   bus.failed_register = 0x33;
@@ -74,7 +74,7 @@ static void testBatteryRecovery() {
   vb = 13000;  // 26 V
   memcpy(bus.registers + 0x33, &vb, sizeof(vb));
   tick();
-  assert(std::fabs(service.GetBatteryPercent() - 0.455f) < 0.001f);
+  assert(std::fabs(service.GetBatteryPercent() - 0.2604f) < 0.001f);  // (26 - 25) / (28.841 - 25)
   assert(service.sent_battery_percent == service.GetBatteryPercent());
 
   bus.failed_register = 0x21;  // Charger status register
@@ -108,7 +108,50 @@ static void testBatteryRecovery() {
   assert(service.sent_battery_percent > 0.0f);
 }
 
+// The state of charge climbs while charging and keeps 100 % for the end of charge. The anchor is
+// learned there: the last sample the charger pushed current into the pack is the "full" voltage,
+// because the sample after DONE is already relaxed.
+static void testLearnEndOfCharge() {
+  I2CDriver bus;
+  bus.registers[0x3d] = 0x10;
+  bus.registers[0x22] = 0x80;  // PG: only a DONE with input power is the end of a charge
+  BQ2576 charger(249000, 14040);
+  charger.setI2C(&bus);
+  PowerService service(1);
+  service.SetDriver(&charger);
+  service.BatteryEmptyVoltage = {true, 24.0f};
+  const auto sample = [&](const uint8_t phase, const uint16_t adc) {  // adc: VBAT register, 2 mV/LSB
+    bus.registers[0x21] = phase;
+    memcpy(bus.registers + 0x33, &adc, sizeof(adc));
+    service.scheduler_();
+    service.publish();
+    return service.GetBatteryPercent();
+  };
+
+  service.scheduler_();  // Configures the charger; the charge voltage limit stays at 28.841 V.
+  service.publish();
+  assert(std::isnan(service.GetBatteryPercent()));
+
+  // Constant current: the charge voltage limit is the anchor, so the value climbs with the pack and
+  // 100 % stays out of reach. 28.6 V -> (28.6 - 24) / (28.841 - 24).
+  assert(std::fabs(sample(3, 14300) - 0.94980f) < 0.0005f);  // CC
+  // CV at 28.8 V would be 99.4 %: the last percent is reserved for the end of charge.
+  assert(std::fabs(sample(4, 14400) - 0.99f) < 1e-6f);  // CV
+  // End of charge. The pack sags to 28.7 V, the anchor becomes the last loaded sample (28.8 V).
+  assert(std::fabs(sample(7, 14350) - 0.97917f) < 0.0005f);  // DONE
+  assert(std::fabs(sample(7, 14250) - 0.93750f) < 0.0005f);  // Further sag: no second learning.
+  assert(std::fabs(sample(0, 14250) - 0.93750f) < 0.0005f);  // Idle after the charge.
+
+  // A new cycle starts from the learned anchor and learns its own end of charge: this one ends a
+  // little lower, and the anchor follows (proven by the idle sample afterwards).
+  assert(std::fabs(sample(3, 13800) - 0.75000f) < 0.0005f);  // CC at the recharge threshold
+  assert(std::fabs(sample(4, 14350) - 0.97917f) < 0.0005f);  // CV, 28.7 V of the 28.8 V anchor
+  assert(std::fabs(sample(7, 14350) - 1.0f) < 0.0005f);      // DONE at 28.7 V: 100 %, anchor 28.7 V
+  assert(std::fabs(sample(0, 14250) - 0.95745f) < 0.0005f);  // Idle at 28.5 V: (28.5-24)/(28.7-24)
+}
+
 int main() {
   testBatteryRecovery();
   testCacheAfterReset();
+  testLearnEndOfCharge();
 }

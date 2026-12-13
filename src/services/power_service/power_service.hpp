@@ -123,6 +123,11 @@ class PowerService : public PowerServiceBase {
   float battery_volts_ = std::numeric_limits<float>::quiet_NaN();    ///< NaN = not measured yet
   float battery_percent_ = std::numeric_limits<float>::quiet_NaN();  ///< 0..1 state of charge, NaN = not measured yet
   bool battery_percent_valid_ = false;  ///< Latest poll produced a usable estimate for telemetry.
+  // The state of charge maps the terminal voltage onto empty .. "full". "Full" starts as the charge
+  // voltage limit and is learned at every end of charge, see update_battery_percent_().
+  float charging_volts_ = std::numeric_limits<float>::quiet_NaN();  ///< Last sample in a charge phase
+  float full_volts_ = std::numeric_limits<float>::quiet_NaN();      ///< Learned end of charge voltage
+  bool done_before_ = false;                                        ///< DONE edge detection for the learning
 
   // Most designs don't have these
   float adapter_volts_adc_ = std::numeric_limits<float>::quiet_NaN();
