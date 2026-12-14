@@ -145,7 +145,7 @@ class StateMachine {
   /** @brief Boot announcement and alert edges; true when a sound was played. */
   bool AnnounceAlert(const Sample& t, uint32_t now_ms);
 
-  /** @brief CHARGING_START/DONE edges; audible in every state, including an alert. */
+  /** @brief Dock contact and CHARGING_DONE edges; audible in every state, including an alert. */
   bool AnnounceCharging(const Sample& t);
 
   /** @brief High level behaviour edges (mowing/docking/undocking). Needs the link. */
