@@ -35,6 +35,14 @@ static constexpr uint32_t kStateMachineTickUs = kStateMachineTickMs * 1'000U;
 static constexpr uint32_t kVolumeSaveDelayMs = 5'000U;
 
 /**
+ * @brief Adapter voltage above which the robot stands on the dock.
+ *
+ * The same threshold the Cover UI uses for its charge lamp. The dock contact is a local fact
+ * of the power service and does not depend on the high level.
+ */
+static constexpr float kDockedVolts = 10.0f;
+
+/**
  * @brief One reusable File for the volume settings (~330 bytes, 256 of them cache).
  *
  * Only the service thread touches the handle (OnCreate and OnLoop), so a single static
@@ -343,6 +351,9 @@ Signals SoundService::ReadSignals() {
       case ChargerState::DONE: s |= CHARGER_DONE; break;
       default: break;
     }
+    // The dock contact is what "station reached" follows: a recharge cycle while sitting in the
+    // dock starts a charge phase again without the station being reached.
+    if (power_service.GetAdapterVolts() > kDockedVolts) s |= DOCKED;
   }
 
   // GPS RTK: the local receiver state is the source of the fix/lost announcements.
@@ -388,6 +399,9 @@ void SoundService::LogSignalChanges(const Signals now) {
   if (changed & (CHARGING | CHARGER_DONE)) {
     ULOG_DEBUG("Sound: input charger: %u/%u -> %u/%u", (was & CHARGING) ? 1U : 0U, (was & CHARGER_DONE) ? 1U : 0U,
                (now & CHARGING) ? 1U : 0U, (now & CHARGER_DONE) ? 1U : 0U);
+  }
+  if (changed & DOCKED) {
+    ULOG_DEBUG("Sound: input docked: %u -> %u", (was & DOCKED) ? 1U : 0U, (now & DOCKED) ? 1U : 0U);
   }
   if (changed & RTK_FIX) {
     ULOG_DEBUG("Sound: input gps_rtk: fix=%u -> fix=%u", (was & RTK_FIX) ? 1U : 0U, (now & RTK_FIX) ? 1U : 0U);

@@ -119,25 +119,33 @@ bool StateMachine::AnnounceCharging(const Sample& t) {
     rt_.memo |= MEMO_CHARGE_DONE_SEEN;
   }
 
-  if (!(t.edge & CHARGING)) return false;
-
-  if (t.now & CHARGING) {
-    rt_.memo &= ~MEMO_CHARGE_DONE_SEEN; /* a fresh charge */
-    /* Docking contact and DOCKING -> IDLE arrive in the same sample on a real dock: the
-       transfer ends where the charge begins, so its sound is stopped before the new one is
-       queued (a stop after the play would swallow CHARGING_START). An active alarm owns the
-       speaker, though: the stop must not end it the same way the high level path would. */
+  /* The station is announced on the dock contact, not on the charge phase: a pack that sagged
+     below the recharge threshold starts a charge phase again while the robot never left the
+     dock. DOCKED and CHARGING rise in the same sample on a real dock. */
+  bool played = false;
+  if ((t.edge & DOCKED) && (t.now & DOCKED)) {
+    /* Dock contact and DOCKING -> IDLE arrive in the same sample on a real dock: the transfer
+       ends where the station is reached, so its sound is stopped before the new one is queued
+       (a stop after the play would swallow CHARGING_START). An active alarm owns the speaker,
+       though: the stop must not end it the same way the high level path would. */
     const Signals was = HlMode(t.prev);
     if (rt_.alert != Alert::EMERGENCY && (was == HL_MODE_DOCKING || was == HL_MODE_UNDOCKING)) {
       output_.StopPlayback();
     }
     output_.PlaySound(SoundId::CHARGING_START);
-    return true;
+    played = true;
+  }
+
+  if (!(t.edge & CHARGING)) return played;
+
+  if (t.now & CHARGING) {
+    rt_.memo &= ~MEMO_CHARGE_DONE_SEEN; /* a fresh charge */
+    return played;
   }
 
   const bool done = (rt_.memo & MEMO_CHARGE_DONE_SEEN) != 0U;
   rt_.memo &= ~MEMO_CHARGE_DONE_SEEN;
-  if (!done) return false;
+  if (!done || played) return played;
   output_.PlaySound(SoundId::CHARGING_DONE);
   return true;
 }

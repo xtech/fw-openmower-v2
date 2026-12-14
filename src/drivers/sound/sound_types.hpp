@@ -138,7 +138,8 @@ enum : Signals {
   CHARGING = 1u << 10,          ///< The charger is in an active phase
   CHARGER_DONE = 1u << 11,      ///< The charger reports the charge complete
   BLADE_RUNNING = 1u << 12,     ///< The mower motor turns
-  RTK_FIX = 1u << 13            ///< The local GPS has an RTK fix (falling edge = lost)
+  RTK_FIX = 1u << 13,           ///< The local GPS has an RTK fix (falling edge = lost)
+  DOCKED = 1u << 14             ///< The dock contact carries voltage (the station is reached)
 };
 
 /** @brief The mode field of the signals (one of HL_MODE_*). */
