@@ -40,6 +40,24 @@ The variant the firmware runs as is reported back to the high level through the 
 | Sabo         | `Sabo`         | MOWit 500F / JD Tango E5 | 7S3P (29.4V) | hw-openmower-sabo      | BQ2576  | BMS, CoverUI with LCD, dynamic power mgmt |
 | xBot         | `xBot`         | Reference / dev platform | 4S (16.8V)   | hw-xbot-mainboard      | BQ2579  | PWM motors, no mower service              |
 
+### YardForce CoverUI configuration
+
+The firmware detects OpenMower (OM) and stock YardForce (OEM) panels at startup and after a disconnect.
+OEM buttons and LEDs require a recognized panel version from the handshake.
+If the UART stays silent for five seconds, the driver requests the OM firmware version.
+This lets passive C500 panels connect without a button press.
+
+Existing `yf_cover_ui` entries with `id: protocol` in `inputs.yaml` still load.
+The firmware ignores their value, so you can omit the entry in new configurations.
+Keep `hall_mux` matched to the physical wiring. Use `om` for the robot adapter or `oem_idc` for
+the 16-pin IDC connector on carrier boards v1.2.0 and later.
+
+Shared buttons such as `S1` use the same name and ID on both protocols.
+On the stock SA 9B/11L panel, use `H4`, `H6`, `H8` and `H10` for the four duration buttons.
+On OM panels, numeric `button_id` values match the IDs sent by the panel. The panel firmware
+can assign a different function to a physical button. For example, some OM panels send
+`MON` and `TUE` for the 4 h and 6 h buttons to control volume.
+
 ## Prerequisites
 
 - **arm-none-eabi-gcc** -- GNU Arm Embedded Toolchain
@@ -230,6 +248,7 @@ fw-openmower-v2/
 │   ├── ChibiOS_21.11.3/          # Real-time OS and HAL
 │   ├── minmea/                   # [submodule] NMEA GPS parser
 │   ├── littlefs/                 # [submodule] Flash filesystem
+│   ├── cobs/                     # [submodule] COBS framing (ESC + CoverUI protocols)
 │   ├── etl/                      # Embedded Template Library
 │   ├── lvgl/                     # Graphics library (Sabo UI)
 │   └── LSM6DS3TR-C-PID/          # IMU sensor driver

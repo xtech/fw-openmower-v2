@@ -103,6 +103,7 @@ bool NmeaGpsDriver::ProcessLine(const char *line) {
       gps_state_.num_sv = gga.satellites_tracked;
 
       UpdateGpsStateValidity();
+      UpdateFixQuality(QualityUpdate::Position);
       TriggerStateCallback();
       return true;
     }
@@ -149,6 +150,7 @@ bool NmeaGpsDriver::ProcessLine(const char *line) {
       }
 
       UpdateGpsStateValidity();
+      UpdateFixQuality(QualityUpdate::FixType);
       TriggerStateCallback();
       return true;
     }
@@ -165,6 +167,7 @@ bool NmeaGpsDriver::ProcessLine(const char *line) {
 
       gps_state_.position_h_accuracy = sqrt(lat_std * lat_std + lon_std * lon_std);
       gps_state_.position_v_accuracy = alt_std;
+      UpdateFixQuality(QualityUpdate::Accuracy);
 
       TriggerStateCallback();
       return true;

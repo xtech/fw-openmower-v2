@@ -7,8 +7,50 @@
 #include <etl/algorithm.h>
 
 #include <cmath>
+#include <xbot-service/Lock.hpp>
 
 namespace xbot::driver::gps {
+
+void GpsDriver::ExpireStaleQuality(systime_t now) {
+  // Allow two update periods for 1 Hz receivers. Unrelated sentences cannot renew a stale component.
+  constexpr auto max_age = TIME_MS2I(2000);
+  // Forget expired timestamps so a tick wrap cannot make them look fresh again.
+  if (position_ticks_ && now - *position_ticks_ >= max_age) position_ticks_.reset();
+  if (fix_ticks_ && now - *fix_ticks_ >= max_age) fix_ticks_.reset();
+  if (accuracy_ticks_ && now - *accuracy_ticks_ >= max_age) accuracy_ticks_.reset();
+}
+
+void GpsDriver::UpdateFixQuality(QualityUpdate update) {
+  xbot::service::Lock lock(&quality_mutex_);
+  const auto now = chVTGetSystemTimeX();
+  ExpireStaleQuality(now);
+  if (update == QualityUpdate::Solution || update == QualityUpdate::Position) {
+    position_ticks_ = now;
+    // GGA reports the RTK stage separately from GST accuracy.
+    if (update == QualityUpdate::Position && quality_.rtk != gps_state_.rtk_type) {
+      quality_.horizontal_accuracy_m = -1.0f;
+    }
+    quality_.rtk = gps_state_.rtk_type;
+  }
+  if (update == QualityUpdate::Solution || update == QualityUpdate::FixType) fix_ticks_ = now;
+  if (update == QualityUpdate::Solution || update == QualityUpdate::Accuracy) {
+    accuracy_ticks_ = now;
+    quality_.horizontal_accuracy_m = static_cast<float>(gps_state_.position_h_accuracy);
+  }
+  const bool valid = gps_state_valid_ && gps_state_.fix_type >= GpsState::FIX_2D;
+  if (quality_has_fix_ && !valid) quality_.horizontal_accuracy_m = -1.0f;
+  quality_has_fix_ = valid;
+}
+
+GpsDriver::FixQuality GpsDriver::GetFixQuality() {
+  xbot::service::Lock lock(&quality_mutex_);
+  ExpireStaleQuality(chVTGetSystemTimeX());
+  if (!quality_has_fix_ || !position_ticks_ || !fix_ticks_ || !accuracy_ticks_ ||
+      !std::isfinite(quality_.horizontal_accuracy_m) || quality_.horizontal_accuracy_m < 0) {
+    return {};
+  }
+  return quality_;
+}
 
 void GpsDriver::RawDataInput(uint8_t *data, size_t size) {
   if (!IsRawMode()) return;

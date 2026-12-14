@@ -6,6 +6,7 @@
 
 #include <ulog.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <globals.hpp>
@@ -28,7 +29,9 @@ void PowerService::SetDriver(ChargerDriver* charger_driver) {
 }
 
 bool PowerService::OnStart() {
+  xbot::service::Lock lk{&mtx_};
   charger_configured_ = false;
+  battery_percent_valid_ = false;
   if (DangerouslyOverrideHardwareChargeCurrentLimit.valid && DangerouslyOverrideHardwareChargeCurrentLimit.value) {
     ULOG_ARG_WARNING(
         &service_id_,
@@ -51,14 +54,8 @@ void PowerService::service_tick_() {
   SendChargeVoltage(adapter_volts_);
   SendChargeCurrent(charge_current_);
   SendChargerEnabled(true);
-  if (BatteryFullVoltage.valid && BatteryEmptyVoltage.valid) {
-    battery_percent_ =
-        (battery_volts_ - BatteryEmptyVoltage.value) / (BatteryFullVoltage.value - BatteryEmptyVoltage.value);
-  } else {
-    battery_percent_ = (battery_volts_ - robot->Power_GetDefaultBatteryEmptyVoltage()) /
-                       (robot->Power_GetDefaultBatteryFullVoltage() - robot->Power_GetDefaultBatteryEmptyVoltage());
-  }
-  SendBatteryPercentage(etl::max(0.0f, etl::min(1.0f, battery_percent_)));
+  // The panel retains the last estimate. Send NaN to let ROS use an independent voltage during recovery.
+  SendBatteryPercentage(battery_percent_valid_ ? battery_percent_ : std::numeric_limits<float>::quiet_NaN());
   SendChargerInputCurrent(adapter_current_);
 
   // ADC values
@@ -76,6 +73,55 @@ void PowerService::driver_tick_() {
   if (charger_configured_ && power_management_callback_) {
     power_management_callback_();
   }
+}
+
+bool PowerService::update_battery_percent_() {
+  if (robot == nullptr) return false;
+
+  // The charger reports NO_BATTERY: no estimate for a pack that is not connected. The learned state
+  // was dropped when the status was read (see update_charger_()).
+  if (charger_status_ == CHARGER_STATUS::NO_BATTERY) return false;
+
+  // Keep the last percentage when the ADC has no usable measurement.
+  if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return false;
+
+  // Full = the voltage the pack is charged to. Until the first end of charge that is the charge
+  // voltage limit, from then on the voltage the pack really reached - learned from the last sample
+  // that was taken while the charger was still pushing current. The sample after DONE is already
+  // relaxed, so a full pack would read less than 100 % from then on.
+  const bool charging = charger_status_ == CHARGER_STATUS::TRICKLE || charger_status_ == CHARGER_STATUS::PRE_CHARGE ||
+                        charger_status_ == CHARGER_STATUS::CC || charger_status_ == CHARGER_STATUS::CV ||
+                        charger_status_ == CHARGER_STATUS::TOP_OFF;
+  const bool done = charger_status_ == CHARGER_STATUS::DONE;
+  if (charging) charging_volts_ = battery_volts_;
+  if (done && !done_before_ && std::isfinite(charging_volts_)) {
+    full_volts_ = charging_volts_;
+    ULOG_ARG_INFO(&service_id_, "State of charge: full = %.3f V (learned at the end of charge)",
+                  static_cast<double>(full_volts_));
+  }
+  // Re-armed as soon as the status leaves DONE, so every end of charge learns again
+  done_before_ = done;
+
+  float full = std::isfinite(full_volts_) ? full_volts_ : charger_->getChargeVoltageTarget();
+  if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultChargeVoltage();
+  if (!std::isfinite(full) || full <= 0.0f) full = robot->Power_GetDefaultBatteryFullVoltage();
+
+  // Empty = "0 %" of the pack; the high level may override it, else it is the robot's value.
+  const float empty =
+      BatteryEmptyVoltage.valid ? BatteryEmptyVoltage.value : robot->Power_GetDefaultBatteryEmptyVoltage();
+
+  // Nothing plausible to divide by: keep the last value instead of publishing nonsense.
+  if (!std::isfinite(full) || !std::isfinite(empty) || full <= empty) return false;
+
+  // The bar and the "battery low" lamp only cover empty..full, so clamp there. Below empty is a real
+  // 0 %, not "unknown" - negative only means "not measured yet".
+  const float percent = (battery_volts_ - empty) / (full - empty);
+  battery_percent_ = etl::max(0.0f, etl::min(1.0f, percent));
+
+  // A pack that still takes current is not full: reserve 100 % for the end of charge, so the value
+  // tells whether the charger is still working. It keeps climbing up to 99 %.
+  if (!done) battery_percent_ = etl::min(battery_percent_, 0.99f);
+  return true;
 }
 
 void PowerService::read_adc_() {
@@ -220,9 +266,28 @@ void PowerService::update_charger_() {
       }
       success &= s;
     }
+    // Read before the voltage: the state of charge needs this poll's charge phase (it reserves the
+    // last percent for the end of charge and learns the end of charge voltage on the DONE edge).
+    charger_status_ = charger_->getChargerStatus();
+
+    // NO_BATTERY means the charger only sees its bulk capacitors: the cached levels and the learned
+    // anchor describe a pack that is not there any more. It sounds like an unrealistic state, but is
+    // easy to trigger by leaving the power switch off while powered from the dock. Drop the state
+    // here and not in update_battery_percent_(): the voltage read can fail in the same poll.
+    if (charger_status_ == CHARGER_STATUS::NO_BATTERY) {
+      charging_volts_ = std::numeric_limits<float>::quiet_NaN();
+      full_volts_ = std::numeric_limits<float>::quiet_NaN();
+      done_before_ = false;
+    }
     {
-      bool s = charger_->readBatteryVoltage(battery_volts_);
-      if (!s) {
+      float sample;
+      const bool s = charger_->readBatteryVoltage(sample);
+      if (s) {
+        // Publish voltage and percentage from the same poll, under the same lock. A failed
+        // read or charger re-init must never rescale the previous sample with different limits.
+        battery_volts_ = sample;
+        battery_percent_valid_ = update_battery_percent_();
+      } else {
         ULOG_ARG_WARNING(&service_id_, "Error Reading Battery Voltage");
       }
       success &= s;
@@ -241,9 +306,9 @@ void PowerService::update_charger_() {
       }
       success &= s;
     }
-    charger_status_ = charger_->getChargerStatus();
 
     if (!success || charger_status_ == CHARGER_STATUS::COMMS_ERROR) {
+      battery_percent_valid_ = false;
       // Error during comms or watchdog timer expired.
       //
       // A re-init resets the charger IC and rewrites all of its registers

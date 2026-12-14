@@ -26,3 +26,10 @@ target_link_libraries(LittleFS PUBLIC ulog ChibiOS etl::etl)
 # Exposed as an INTERFACE library; only the low-level drmp3dec_* API is used.
 add_library(dr_mp3 INTERFACE)
 target_include_directories(dr_mp3 INTERFACE dr_libs)
+
+# COBS (Consistent Overhead Byte Stuffing), MIT, bounded destination buffers.
+# Used by the YFR4 ESC driver, the mower ESC probe and the YardForce CoverUI (OM protocol).
+add_library(cobs STATIC cobs/cobs.c)
+target_include_directories(cobs PUBLIC cobs)
+set_target_properties(cobs PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+

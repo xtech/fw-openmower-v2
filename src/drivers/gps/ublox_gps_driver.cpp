@@ -43,7 +43,7 @@ size_t UbxGpsDriver::ProcessBytes(const uint8_t *buffer, size_t len) {
       switch (gbuffer_fill) {
         case 0: {
           // buffer empty, looking for 0xb5
-          const auto header_start = static_cast<uint8_t *>(memchr(buffer, 0xb5, len));
+          const auto header_start = static_cast<const uint8_t *>(memchr(buffer, 0xb5, len));
           if (header_start == nullptr) {
             // reject the whole input, we don't have 0xb5
             len = 0;
@@ -171,11 +171,13 @@ void UbxGpsDriver::HandleNavPvt(const UbxNavPvt *msg) {
 
   if (!gnssFixOK) {
     gps_state_valid_ = false;
+    UpdateFixQuality(QualityUpdate::Solution);
     ULOG_WARNING("invalid gnssFix - dropping message");
     return;
   }
   if (invalidLlh) {
     gps_state_valid_ = false;
+    UpdateFixQuality(QualityUpdate::Solution);
     ULOG_WARNING("invalid lat, lon, height - dropping message");
     return;
   }
@@ -245,6 +247,7 @@ void UbxGpsDriver::HandleNavPvt(const UbxNavPvt *msg) {
   gps_state_.received_time = 0;
 
   gps_state_valid_ = true;
+  UpdateFixQuality(QualityUpdate::Solution);
 
   TriggerStateCallback();
 }

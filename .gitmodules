@@ -13,3 +13,6 @@
 [submodule "ext/dr_libs"]
 	path = ext/dr_libs
 	url = https://github.com/mackron/dr_libs
+[submodule "ext/cobs"]
+	path = ext/cobs
+	url = https://github.com/cmcqueen/cobs-c

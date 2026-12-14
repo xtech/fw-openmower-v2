@@ -22,9 +22,10 @@ struct Input {
   uint16_t emergency_delay_ms = 0;
 
   enum YFCoverUIFlags : uint8_t {
-    YF_FLAG_NONE = 0,             ///< Default emergency/button input channel
-    YF_FLAG_HALL_MUX = (1 << 0),  ///< Hall MUX setup entry
-    YF_FLAG_PROTOCOL = (1 << 1),  ///< Protocol selection entry
+    YF_FLAG_NONE = 0,                    ///< Default emergency/button input channel
+    YF_FLAG_HALL_MUX = (1 << 0),         ///< Hall MUX setup entry
+    YF_FLAG_LEGACY_PROTOCOL = (1 << 1),  ///< Retired "protocol" entry, accepted and ignored
+    YF_FLAG_DEBUG = (1 << 2),            ///< Debug/sniff switch entry
   };
 
   union {
@@ -57,10 +58,9 @@ struct Input {
   }
 
   bool Update(bool new_active, uint32_t predate = 0);
+  /// Drop a logical level when its source disappears. No release gesture or change to pending emergencies.
+  void Cancel();
   bool GetAndClearPendingEmergency();
-
-  void InjectPress(bool long_press = false);
-  void InjectPress(uint32_t duration);
 
   uint32_t ActiveDuration(const uint32_t now) const {
     return now - active_since;
