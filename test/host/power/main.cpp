@@ -179,18 +179,20 @@ static void testNoBatteryForgetsAnchor() {
   assert(std::fabs(sample(4, 14400) - 0.99f) < 1e-6f);       // CV
   assert(std::fabs(sample(7, 14350) - 0.97917f) < 0.0005f);  // DONE: anchor 28.8 V
 
-  // The pack is removed. The charger flaps between CC and DONE on its bulk capacitors; the detector
-  // only reports NO_BATTERY after a few of those edges.
-  for (int i = 0; i < 4; i++) {
-    sample(3, 14500);  // CC on the capacitors, 29.0 V
-    sample(7, 14500);  // DONE
-  }
+  // The pack is removed: the charger flaps between CC and DONE on its bulk capacitors. The DONE of
+  // that flap still learns the capacitor voltage (29.0 V) and the detector only reports NO_BATTERY
+  // at the third edge - in a poll whose voltage read fails.
+  sample(3, 14500);            // CC on the capacitors (edge 1)
+  sample(7, 14500);            // DONE (edge 2): the anchor becomes the capacitor voltage
+  bus.failed_register = 0x33;  // VBAT read fails
+  sample(3, 14500);            // CC (edge 3): NO_BATTERY, but no voltage sample
   assert(service.GetChargerStatus() == CHARGER_STATUS::NO_BATTERY);
+  ticks += 30000;  // 3 s pass before the next poll, which clears the detector
+  bus.failed_register = -1;
 
   // A pack is back and charging: the estimate starts from the charge voltage limit again (28.841 V),
-  // not from the capacitor voltage that the flap cached.
-  float pct = 0.0f;
-  for (int i = 0; i < 40; i++) pct = sample(3, 14300);  // 4 s of stable CC clears the detector
+  // not from the capacitor voltage the flap cached.
+  const float pct = sample(3, 14300);  // CC, 28.6 V
   assert(service.GetChargerStatus() == CHARGER_STATUS::CC);
   assert(std::fabs(pct - 0.95018f) < 0.001f);  // (28.6 - 24) / (28.841 - 24)
 }

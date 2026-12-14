@@ -78,17 +78,9 @@ void PowerService::driver_tick_() {
 bool PowerService::update_battery_percent_() {
   if (robot == nullptr) return false;
 
-  // NO_BATTERY means the charger only sees its bulk capacitors: the cached levels and the learned
-  // anchor describe a pack that is not there any more. Start over with the charge voltage limit as
-  // the anchor once a pack is back.
-  // NO_BATTERY sound like an unrealistic state, but is pretty easy
-  // to trigger by leaving the power switch off but power via the dock.
-  if (charger_status_ == CHARGER_STATUS::NO_BATTERY) {
-    charging_volts_ = std::numeric_limits<float>::quiet_NaN();
-    full_volts_ = std::numeric_limits<float>::quiet_NaN();
-    done_before_ = false;
-    return false;
-  }
+  // The charger reports NO_BATTERY: no estimate for a pack that is not connected. The learned state
+  // was dropped when the status was read (see update_charger_()).
+  if (charger_status_ == CHARGER_STATUS::NO_BATTERY) return false;
 
   // Keep the last percentage when the ADC has no usable measurement.
   if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return false;
@@ -277,6 +269,16 @@ void PowerService::update_charger_() {
     // Read before the voltage: the state of charge needs this poll's charge phase (it reserves the
     // last percent for the end of charge and learns the end of charge voltage on the DONE edge).
     charger_status_ = charger_->getChargerStatus();
+
+    // NO_BATTERY means the charger only sees its bulk capacitors: the cached levels and the learned
+    // anchor describe a pack that is not there any more. It sounds like an unrealistic state, but is
+    // easy to trigger by leaving the power switch off while powered from the dock. Drop the state
+    // here and not in update_battery_percent_(): the voltage read can fail in the same poll.
+    if (charger_status_ == CHARGER_STATUS::NO_BATTERY) {
+      charging_volts_ = std::numeric_limits<float>::quiet_NaN();
+      full_volts_ = std::numeric_limits<float>::quiet_NaN();
+      done_before_ = false;
+    }
     {
       float sample;
       const bool s = charger_->readBatteryVoltage(sample);
