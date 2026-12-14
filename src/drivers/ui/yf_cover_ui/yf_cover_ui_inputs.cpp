@@ -40,9 +40,9 @@ using namespace xbot::driver::input;
 static int8_t VolumeDirectionFor(const YFCoverUIButton button) {
   switch (button) {
     case YFCoverUIButton::MON:
-    case YFCoverUIButton::H6: return 1;
+    case YFCoverUIButton::H4: return 1;  // 4H is the volume up key of the SA panels
     case YFCoverUIButton::TUE:
-    case YFCoverUIButton::H4: return -1;
+    case YFCoverUIButton::H6: return -1;
     default: return 0;
   }
 }

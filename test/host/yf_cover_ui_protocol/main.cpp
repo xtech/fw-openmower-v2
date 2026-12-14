@@ -645,15 +645,15 @@ static void testVolumeButtons() {
   };
   assert(om_step(YFCoverUIButton::MON) == 5);
   assert(om_step(YFCoverUIButton::TUE) == -5);
-  assert(om_step(YFCoverUIButton::H6) == 5);
-  assert(om_step(YFCoverUIButton::H4) == -5);
+  assert(om_step(YFCoverUIButton::H4) == 5);  // 4H = volume up on the SA panels
+  assert(om_step(YFCoverUIButton::H6) == -5);
 
   // OEM SA panel: the key states carry 4H and 6H at positions 0 and 1.
   Panel sa;
   sa.link(true);
   const int before = sound_service.volume;
   sa.step(100, oem(0x503d, {0, 1, 1, 1, 1, 1, 1, 1}));  // 4H pressed
-  assert(sound_service.volume == before - 5);
+  assert(sound_service.volume == before + 5);
   sa.step(100, oem(0x503d, {1, 0, 1, 1, 1, 1, 1, 1}));  // 6H pressed
   assert(sound_service.volume == before);
 }
