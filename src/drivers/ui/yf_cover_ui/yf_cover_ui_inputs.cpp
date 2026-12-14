@@ -34,11 +34,19 @@ namespace xbot::driver::ui {
 
 using namespace xbot::driver::input;
 
-// Volume keys of the graphically modified panels (MON/TUE on the calendar panels, see
-// CoverUI/Firmware/CoverUI/YardForce/include/Buttons.hpp). Same ids the old low level used, so a
-// single input configuration works for both protocols.
-static constexpr YFCoverUIButton BUTTON_VOLUME_UP = YFCoverUIButton::MON;
-static constexpr YFCoverUIButton BUTTON_VOLUME_DOWN = YFCoverUIButton::TUE;
+// Volume keys of the panels (see CoverUI/Firmware/CoverUI/YardForce/README.md, "Button usage"): the
+// calendar panels and the PRO use MON/TUE, the 9/11 key SA panels use 4H/6H. No panel has both pairs,
+// so one handler covers all of them - same ids the old low level used.
+static int8_t VolumeDirectionFor(const YFCoverUIButton button) {
+  switch (button) {
+    case YFCoverUIButton::MON:
+    case YFCoverUIButton::H6: return 1;
+    case YFCoverUIButton::TUE:
+    case YFCoverUIButton::H4: return -1;
+    default: return 0;
+  }
+}
+
 static constexpr uint8_t VOLUME_STEP = 5;  ///< Step per key press, same as the Sabo cover UI
 
 bool YFCoverUI::OnInputConfigValue(lwjson_stream_parser_t* jsp, const char* key, lwjson_stream_type_t type,
@@ -157,11 +165,11 @@ void YFCoverUI::OnPanelButton(const uint8_t button_id, const PanelButtonEvent ev
   const bool pressed = event != PanelButtonEvent::Released;
   ULOG_DEBUG("YFCoverUI: button %s event %u", YFCoverUIButtonToString(button), static_cast<unsigned>(event));
 
-  // Volume keys of the graphical panels step the low-level master volume on the press edge (the low
-  // level owns it, see SoundService). They are still forwarded to the input pipeline below.
-  if (pressed && (button == BUTTON_VOLUME_UP || button == BUTTON_VOLUME_DOWN) && robot != nullptr &&
-      robot->HasSound()) {
-    AdjustVolume((button == BUTTON_VOLUME_UP) ? 1 : -1);
+  // Volume keys of the panels step the low-level master volume on the press edge (the low level owns
+  // it, see SoundService). They are still forwarded to the input pipeline below.
+  const int8_t direction = VolumeDirectionFor(button);
+  if (pressed && direction != 0 && robot != nullptr && robot->HasSound()) {
+    AdjustVolume(direction);
   }
 
   // Only synthesize a press/release pair for complete OM gestures. Timestamp OEM edges as received.

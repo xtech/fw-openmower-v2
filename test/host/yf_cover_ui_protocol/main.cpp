@@ -633,6 +633,31 @@ static void testOmButtonIds() {
   assert(input_service.events == Events({Event::ACTIVE, Event::INACTIVE, Event::SHORT}));
 }
 
+// The panels label their volume keys differently: MON/TUE on the calendar panels and the PRO, 4H/6H
+// on the 9/11 key SA panels (see CoverUI/Firmware/CoverUI/YardForce/README.md, "Button usage").
+static void testVolumeButtons() {
+  sound_service.volume = 50;
+  const auto om_step = [](const YFCoverUIButton button) {
+    Panel panel;
+    const int before = sound_service.volume;
+    panel.step(1, om({0xb3, static_cast<uint8_t>(button), 0, 0}));
+    return sound_service.volume - before;
+  };
+  assert(om_step(YFCoverUIButton::MON) == 5);
+  assert(om_step(YFCoverUIButton::TUE) == -5);
+  assert(om_step(YFCoverUIButton::H6) == 5);
+  assert(om_step(YFCoverUIButton::H4) == -5);
+
+  // OEM SA panel: the key states carry 4H and 6H at positions 0 and 1.
+  Panel sa;
+  sa.link(true);
+  const int before = sound_service.volume;
+  sa.step(100, oem(0x503d, {0, 1, 1, 1, 1, 1, 1, 1}));  // 4H pressed
+  assert(sound_service.volume == before - 5);
+  sa.step(100, oem(0x503d, {1, 0, 1, 1, 1, 1, 1, 1}));  // 6H pressed
+  assert(sound_service.volume == before);
+}
+
 static void testLegacyProtocolConfig() {
   Panel panel;
   InputService service(1);
@@ -654,6 +679,7 @@ int main() {
   testHandshakeRetry();
   testModelRequiresVersion();
   testOmButtonIds();
+  testVolumeButtons();
   testLegacyProtocolConfig();
   testGpsQuality();
   testConfigReload();
