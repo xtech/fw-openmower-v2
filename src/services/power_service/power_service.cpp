@@ -78,6 +78,18 @@ void PowerService::driver_tick_() {
 bool PowerService::update_battery_percent_() {
   if (robot == nullptr) return false;
 
+  // NO_BATTERY means the charger only sees its bulk capacitors: the cached levels and the learned
+  // anchor describe a pack that is not there any more. Start over with the charge voltage limit as
+  // the anchor once a pack is back.
+  // NO_BATTERY sound like an unrealistic state, but is pretty easy
+  // to trigger by leaving the power switch off but power via the dock.
+  if (charger_status_ == CHARGER_STATUS::NO_BATTERY) {
+    charging_volts_ = std::numeric_limits<float>::quiet_NaN();
+    full_volts_ = std::numeric_limits<float>::quiet_NaN();
+    done_before_ = false;
+    return false;
+  }
+
   // Keep the last percentage when the ADC has no usable measurement.
   if (!std::isfinite(battery_volts_) || battery_volts_ <= 0.0f) return false;
 

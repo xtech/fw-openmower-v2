@@ -150,8 +150,54 @@ static void testLearnEndOfCharge() {
   assert(std::fabs(sample(0, 14250) - 0.95745f) < 0.0005f);  // Idle at 28.5 V: (28.5-24)/(28.7-24)
 }
 
+// NO_BATTERY means the charger only sees its bulk capacitors. The flap that precedes the detection
+// still reaches the service as real CC/DONE phases, so the cached levels and the learned anchor
+// describe a pack that is not there any more - e.g. after a battery swap.
+static void testNoBatteryForgetsAnchor() {
+  I2CDriver bus;
+  bus.registers[0x3d] = 0x10;
+  bus.registers[0x22] = 0x80;  // PG
+  BQ2576 charger(249000, 14040);
+  charger.setI2C(&bus);
+  PowerService service(1);
+  service.SetDriver(&charger);
+  service.BatteryEmptyVoltage = {true, 24.0f};
+  ticks = 0;
+  const auto sample = [&](const uint8_t phase, const uint16_t adc) {
+    bus.registers[0x21] = phase;
+    memcpy(bus.registers + 0x33, &adc, sizeof(adc));
+    ticks += 1000;  // one poll per 100 ms
+    service.scheduler_();
+    service.publish();
+    return service.GetBatteryPercent();
+  };
+
+  service.scheduler_();  // Configures the charger; the charge voltage limit stays at 28.841 V.
+  service.publish();
+
+  // A pack is charged and its anchor is learned (28.8 V).
+  assert(std::fabs(sample(4, 14400) - 0.99f) < 1e-6f);       // CV
+  assert(std::fabs(sample(7, 14350) - 0.97917f) < 0.0005f);  // DONE: anchor 28.8 V
+
+  // The pack is removed. The charger flaps between CC and DONE on its bulk capacitors; the detector
+  // only reports NO_BATTERY after a few of those edges.
+  for (int i = 0; i < 4; i++) {
+    sample(3, 14500);  // CC on the capacitors, 29.0 V
+    sample(7, 14500);  // DONE
+  }
+  assert(service.GetChargerStatus() == CHARGER_STATUS::NO_BATTERY);
+
+  // A pack is back and charging: the estimate starts from the charge voltage limit again (28.841 V),
+  // not from the capacitor voltage that the flap cached.
+  float pct = 0.0f;
+  for (int i = 0; i < 40; i++) pct = sample(3, 14300);  // 4 s of stable CC clears the detector
+  assert(service.GetChargerStatus() == CHARGER_STATUS::CC);
+  assert(std::fabs(pct - 0.95018f) < 0.001f);  // (28.6 - 24) / (28.841 - 24)
+}
+
 int main() {
   testBatteryRecovery();
   testCacheAfterReset();
   testLearnEndOfCharge();
+  testNoBatteryForgetsAnchor();
 }
