@@ -137,6 +137,7 @@ class StateMachine {
   /** Memo bits: latches the machine keeps. Never part of the input signals. */
   enum : Signals {
     MEMO_CHARGE_DONE_SEEN = 1u << 0,  ///< The charger reported DONE during this charge
+    MEMO_CHARGE_ANNOUNCE = 1u << 1,   ///< Station reached: the next DONE is worth announcing
   };
 
   /** The bits the ambience depends on: a change re-arms the interval. */
@@ -186,8 +187,8 @@ class StateMachine {
     uint32_t link_lost_since_ms = 0U;  ///< A link loss started here
     uint32_t ambient_due_ms = 0U;      ///< The ambience interval is due here
 
-    Signals now = 0U;   ///< Signals of the last tick (the `prev` of the next sample)
-    Signals memo = 0U;  ///< Latches, see MEMO_*
+    Signals now = 0U;                     ///< Signals of the last tick (the `prev` of the next sample)
+    Signals memo = MEMO_CHARGE_ANNOUNCE;  ///< Latches, see MEMO_*; a fresh boot may announce once
 
     Alert alert = Alert::LINK_LOST;  ///< The robot boots without a high level
 

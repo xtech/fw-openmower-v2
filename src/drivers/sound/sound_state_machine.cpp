@@ -133,6 +133,7 @@ bool StateMachine::AnnounceCharging(const Sample& t) {
       output_.StopPlayback();
     }
     output_.PlaySound(SoundId::CHARGING_START);
+    rt_.memo |= MEMO_CHARGE_ANNOUNCE; /* the visit starts, its first DONE is worth announcing */
     played = true;
   }
 
@@ -146,6 +147,11 @@ bool StateMachine::AnnounceCharging(const Sample& t) {
   const bool done = (rt_.memo & MEMO_CHARGE_DONE_SEEN) != 0U;
   rt_.memo &= ~MEMO_CHARGE_DONE_SEEN;
   if (!done || played) return played;
+  /* A full pack is announced once per visit: a top-up in the dock (the pack sagged below the
+     recharge threshold) ends in DONE as well, and repeating it would make the mower babble for
+     as long as it stands in the station. */
+  if (!(rt_.memo & MEMO_CHARGE_ANNOUNCE)) return played;
+  rt_.memo &= ~MEMO_CHARGE_ANNOUNCE;
   output_.PlaySound(SoundId::CHARGING_DONE);
   return true;
 }
