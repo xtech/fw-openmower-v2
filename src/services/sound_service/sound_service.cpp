@@ -401,7 +401,8 @@ void SoundService::LogSignalChanges(const Signals now) {
                (now & CHARGING) ? 1U : 0U, (now & CHARGER_DONE) ? 1U : 0U);
   }
   if (changed & DOCKED) {
-    ULOG_DEBUG("Sound: input docked: %u -> %u", (was & DOCKED) ? 1U : 0U, (now & DOCKED) ? 1U : 0U);
+    ULOG_DEBUG("Sound: input docked: %u -> %u (adapter %.1f V)", (was & DOCKED) ? 1U : 0U, (now & DOCKED) ? 1U : 0U,
+               power_service.GetAdapterVolts());
   }
   if (changed & RTK_FIX) {
     ULOG_DEBUG("Sound: input gps_rtk: fix=%u -> fix=%u", (was & RTK_FIX) ? 1U : 0U, (now & RTK_FIX) ? 1U : 0U);
