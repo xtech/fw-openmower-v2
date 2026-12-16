@@ -37,3 +37,9 @@ add_executable(power power/main.cpp
   ${root}/src/drivers/charger/bq_2576/bq_2576.cpp ${root}/src/services/power_service/power_service.cpp)
 target_include_directories(power BEFORE PRIVATE power/stubs)
 add_test(NAME power COMMAND power)
+
+add_executable(sound_state_machine sound_state_machine/main.cpp
+  ${root}/src/drivers/sound/sound_state_machine.cpp)
+target_include_directories(sound_state_machine BEFORE PRIVATE sound_state_machine/stub
+  ${root}/src/drivers/sound)
+add_test(NAME sound_state_machine COMMAND sound_state_machine)
